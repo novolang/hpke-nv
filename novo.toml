@@ -1,0 +1,22 @@
+[package]
+name        = "hpke-nv"
+version     = "0.1.0"
+description = "RFC 9180 Hybrid Public Key Encryption: one sender, one recipient's public key, one message sealed to it.  The four modes (base, psk, auth, auth_psk), DHKEM over X25519 and P-256 with HKDF-SHA256, the HKDF-SHA256, SHA-384 and SHA-512 key derivation functions, AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305, the single-shot and the context interfaces, and the secret export."
+license     = "Apache-2.0"
+stability   = "experimental"
+layer       = "core"
+category    = "crypto"
+tags        = ["hpke", "rfc-9180", "dhkem", "x25519", "p256", "hkdf", "aead", "encryption", "public-key"]
+repository  = "https://github.com/novolang/hpke-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.23.0"
+
+[docs.pages]
+"README.md" = "Sealing a message to a public key"
+
+[dependencies]
+crypto-nv   = "^0.1.8"
+hkdf-nv     = "^0.1.1"
+x25519-nv   = "^0.1.0"
+p256-nv     = "^0.1.1"
+chacha20-nv = "^0.1.1"

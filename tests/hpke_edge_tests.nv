@@ -1,0 +1,439 @@
+// hpke_edge_tests.nv — what HPKE refuses, what a context remembers, and
+// the tables that name a suite.
+//
+// The appendix A vectors and the reference cases say what HPKE computes.
+// These say what it declines to compute and how a context behaves over a
+// stream: a forged message must not move it, a sequence number must not
+// go back, a psk or a key of the wrong shape must not get as far as the
+// key schedule.
+
+use std.test
+use std.bytes
+use hpke
+use hpkekem
+use hpkekdf
+use hpkesuite
+use hpkeaead
+
+// Thirty-two bytes that differ with `tag`, standing in for input keying
+// material in tests that need many distinct keys.
+fn ikm(tag: Int) -> Bytes
+    var b = bytes.zeros(32)
+    for i in 0..32
+        bytes.set_u8(b, i, tag * 7 + i)
+    b
+
+fn suite_of(kem: HpkeKem, kdf: HpkeKdf, aead: HpkeAead) -> HpkeSuite
+    HpkeSuite { kem: kem, kdf: kdf, aead: aead }
+
+// The words of an error, or "ok" for an answer: one comparison per
+// refusal, whatever the answer's type.
+fn said<T>(r: Result<T, HpkeError>) -> Str
+    match r
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+fn pair(kem: HpkeKem, tag: Int) -> HpkeKeyPair
+    hpkekem.derive_key_pair(kem, ikm(tag))!
+
+fn psk() -> HpkePsk
+    HpkePsk { psk: ikm(90), id: bytes.from_str("key 1") }
+
+@test
+fn test_every_identifier_is_the_one_the_registry_assigns() [io]
+    test.case("kem_id, RFC 9180 section 7.1")
+    test.assert_eq(hpkesuite.kem_id(HpkeDhkemX25519), 0x20)
+    test.assert_eq(hpkesuite.kem_id(HpkeDhkemP256), 0x10)
+    test.case("kdf_id, section 7.2")
+    test.assert_eq(hpkesuite.kdf_id(HpkeHkdfSha256), 1)
+    test.assert_eq(hpkesuite.kdf_id(HpkeHkdfSha384), 2)
+    test.assert_eq(hpkesuite.kdf_id(HpkeHkdfSha512), 3)
+    test.case("aead_id, section 7.3")
+    test.assert_eq(hpkesuite.aead_id(HpkeAes128Gcm), 1)
+    test.assert_eq(hpkesuite.aead_id(HpkeAes256Gcm), 2)
+    test.assert_eq(hpkesuite.aead_id(HpkeChaCha20Poly1305), 3)
+    test.assert_eq(hpkesuite.aead_id(HpkeExportOnly), 0xFFFF)
+    test.case("mode_id, section 5 table 1")
+    test.assert_eq(hpkesuite.mode_id(HpkeModeBase), 0)
+    test.assert_eq(hpkesuite.mode_id(HpkeModePsk), 1)
+    test.assert_eq(hpkesuite.mode_id(HpkeModeAuth), 2)
+    test.assert_eq(hpkesuite.mode_id(HpkeModeAuthPsk), 3)
+
+@test
+fn test_every_length_is_the_one_the_registry_assigns() [io]
+    test.case("Nsecret, Nenc, Npk, Nsk of X25519 and P-256")
+    test.assert_eq(hpkesuite.secret_len(HpkeDhkemX25519), 32)
+    test.assert_eq(hpkesuite.secret_len(HpkeDhkemP256), 32)
+    test.assert_eq(hpkesuite.enc_len(HpkeDhkemX25519), 32)
+    test.assert_eq(hpkesuite.enc_len(HpkeDhkemP256), 65)
+    test.assert_eq(hpkesuite.public_key_len(HpkeDhkemX25519), 32)
+    test.assert_eq(hpkesuite.public_key_len(HpkeDhkemP256), 65)
+    test.assert_eq(hpkesuite.secret_key_len(HpkeDhkemX25519), 32)
+    test.assert_eq(hpkesuite.secret_key_len(HpkeDhkemP256), 32)
+    test.case("Nh of the three KDFs")
+    test.assert_eq(hpkesuite.hash_len(HpkeHkdfSha256), 32)
+    test.assert_eq(hpkesuite.hash_len(HpkeHkdfSha384), 48)
+    test.assert_eq(hpkesuite.hash_len(HpkeHkdfSha512), 64)
+    test.case("Nk, Nn, Nt of the four AEADs")
+    test.assert_eq(hpkesuite.key_len(HpkeAes128Gcm), 16)
+    test.assert_eq(hpkesuite.key_len(HpkeAes256Gcm), 32)
+    test.assert_eq(hpkesuite.key_len(HpkeChaCha20Poly1305), 32)
+    test.assert_eq(hpkesuite.key_len(HpkeExportOnly), 0)
+    test.assert_eq(hpkesuite.nonce_len(HpkeAes128Gcm), 12)
+    test.assert_eq(hpkesuite.nonce_len(HpkeChaCha20Poly1305), 12)
+    test.assert_eq(hpkesuite.nonce_len(HpkeExportOnly), 0)
+    test.assert_eq(hpkesuite.tag_len(HpkeAes256Gcm), 16)
+    test.assert_eq(hpkesuite.tag_len(HpkeExportOnly), 0)
+
+@test
+fn test_the_suite_identifiers_spell_the_rfc_strings() [io]
+    test.case("the KEM suite_id is KEM and the kem_id")
+    test.assert_eq_str(bytes.to_hex(hpkesuite.kem_suite_id(HpkeDhkemX25519)), "4b454d0020")
+    test.assert_eq_str(bytes.to_hex(hpkesuite.kem_suite_id(HpkeDhkemP256)), "4b454d0010")
+    test.case("the HPKE suite_id is HPKE, kem_id, kdf_id, aead_id")
+    let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha256, HpkeChaCha20Poly1305)
+    test.assert_eq_str(bytes.to_hex(hpkesuite.suite_id(s)), "48504b45002000010003")
+    test.case("the KDF names the hkdf-nv hash")
+    test.assert_eq(hpkesuite.hkdf_hash(HpkeHkdfSha256), HkdfSha256)
+    test.assert_eq(hpkesuite.hkdf_hash(HpkeHkdfSha384), HkdfSha384)
+    test.assert_eq(hpkesuite.hkdf_hash(HpkeHkdfSha512), HkdfSha512)
+
+@test
+fn test_every_refusal_says_what_it_is() [io]
+    test.assert_eq_str(HpkeBadSecretKey.message(), "hpke: the private key is not a valid key for this KEM")
+    test.assert_eq_str(HpkeBadPublicKey.message(), "hpke: the public key is not a valid key for this KEM")
+    test.assert_eq_str(HpkeIkmTooShort(5, 32).message(),
+                       "hpke: the input keying material is 5 bytes, it must be at least 32")
+    test.assert_eq_str(HpkeDeriveKeyFailed.message(),
+                       "hpke: no private key could be derived from the input keying material")
+    test.assert_eq_str(HpkePskTooShort(5, 32).message(),
+                       "hpke: the pre-shared key is 5 bytes, it must be at least 32")
+    test.assert_eq_str(HpkePskIdEmpty.message(), "hpke: the pre-shared key identifier is empty")
+    test.assert_eq_str(HpkeExportLength(0, 8160).message(),
+                       "hpke: 0 bytes of export asked for, between 1 and 8160 can be produced")
+    test.assert_eq_str(HpkeOpenFailed.message(), "hpke: the message did not open")
+    test.assert_eq_str(HpkeExportOnlyContext.message(), "hpke: this context is export-only")
+    test.assert_eq_str(HpkeMessageLimit.message(), "hpke: the context has reached its message limit")
+    test.assert_eq_str(HpkeSequenceBackwards(5, 2).message(),
+                       "hpke: the context is at sequence 5, it cannot go back to 2")
+
+@test
+fn test_the_mode_follows_from_the_inputs() [io]
+    let k: ?Bytes = Some(ikm(1))
+    test.assert_eq(hpke.mode_of(None, None), HpkeModeBase)
+    test.assert_eq(hpke.mode_of(Some(psk()), None), HpkeModePsk)
+    test.assert_eq(hpke.mode_of(None, k), HpkeModeAuth)
+    test.assert_eq(hpke.mode_of(Some(psk()), k), HpkeModeAuthPsk)
+
+@test
+fn test_a_key_pair_comes_from_input_keying_material_of_the_right_length() [io]
+    test.case("31 bytes is one short for both KEMs")
+    let short = bytes.zeros(31)
+    test.assert_eq_str(said(hpkekem.derive_key_pair(HpkeDhkemX25519, short)),
+                       "hpke: the input keying material is 31 bytes, it must be at least 32")
+    test.assert_eq_str(said(hpkekem.derive_key_pair(HpkeDhkemP256, short)),
+                       "hpke: the input keying material is 31 bytes, it must be at least 32")
+    test.case("longer input keying material is accepted and gives its own key")
+    let long = bytes.concat([ikm(3), ikm(4)])
+    let a = hpkekem.derive_key_pair(HpkeDhkemX25519, long)!
+    let b = hpkekem.derive_key_pair(HpkeDhkemX25519, ikm(3))!
+    test.assert_ne(bytes.to_hex(a.secret), bytes.to_hex(b.secret))
+    test.case("the same material gives the same pair, a different one a different pair")
+    let c = hpkekem.derive_key_pair(HpkeDhkemX25519, ikm(3))!
+    test.assert_eq_str(bytes.to_hex(b.public), bytes.to_hex(c.public))
+    let d = hpkekem.derive_key_pair(HpkeDhkemP256, ikm(3))!
+    let e = hpkekem.derive_key_pair(HpkeDhkemP256, ikm(5))!
+    test.assert_ne(bytes.to_hex(d.public), bytes.to_hex(e.public))
+    test.assert_eq(bytes.len(d.public), 65)
+    test.assert_eq(bytes.len(d.secret), 32)
+
+@test
+fn test_a_private_key_that_is_not_one_is_refused() [io]
+    test.case("an X25519 key of 31 bytes")
+    test.assert_eq_str(said(hpkekem.public_of(HpkeDhkemX25519, bytes.zeros(31))),
+                       "hpke: the private key is not a valid key for this KEM")
+    test.case("a P-256 key of zero, and one of all ones, which is past the order")
+    test.assert_eq_str(said(hpkekem.public_of(HpkeDhkemP256, bytes.zeros(32))),
+                       "hpke: the private key is not a valid key for this KEM")
+    test.assert_eq_str(said(hpkekem.public_of(HpkeDhkemP256, bytes.from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") ?? bytes.zeros(0))),
+                       "hpke: the private key is not a valid key for this KEM")
+    test.case("a sender key in the authenticated encapsulation")
+    let r = pair(HpkeDhkemX25519, 1)
+    test.assert_eq_str(said(hpkekem.auth_encap(HpkeDhkemX25519, r.public, bytes.zeros(31), ikm(2))),
+                       "hpke: the private key is not a valid key for this KEM")
+    test.case("the recipient key in a decapsulation")
+    let e = hpkekem.encap(HpkeDhkemX25519, r.public, ikm(2))!
+    test.assert_eq_str(said(hpkekem.decap(HpkeDhkemX25519, e.enc, bytes.zeros(5))),
+                       "hpke: the private key is not a valid key for this KEM")
+    test.assert_eq_str(said(hpkekem.auth_decap(HpkeDhkemX25519, e.enc, bytes.zeros(5), r.public)),
+                       "hpke: the private key is not a valid key for this KEM")
+
+@test
+fn test_a_public_key_that_is_not_one_is_refused() [io]
+    let x = pair(HpkeDhkemX25519, 1)
+    let p = pair(HpkeDhkemP256, 1)
+    test.case("an X25519 key of 31 bytes")
+    test.assert_eq_str(said(hpkekem.encap(HpkeDhkemX25519, bytes.zeros(31), ikm(2))),
+                       "hpke: the public key is not a valid key for this KEM")
+    test.case("the all-zero X25519 key, whose exchange is the all-zero secret")
+    test.assert_eq_str(said(hpkekem.encap(HpkeDhkemX25519, bytes.zeros(32), ikm(2))),
+                       "hpke: the public key is not a valid key for this KEM")
+    test.case("a P-256 key of 64 bytes, without the lead byte")
+    test.assert_eq_str(said(hpkekem.encap(HpkeDhkemP256, bytes.slice(p.public, 1, 65), ikm(2))),
+                       "hpke: the public key is not a valid key for this KEM")
+    test.case("a P-256 key whose lead byte is 0x02, a compressed point")
+    var compressed = bytes.clone(p.public)
+    bytes.set_u8(compressed, 0, 2)
+    test.assert_eq_str(said(hpkekem.encap(HpkeDhkemP256, compressed, ikm(2))),
+                       "hpke: the public key is not a valid key for this KEM")
+    test.case("a P-256 key that is not on the curve")
+    var off = bytes.clone(p.public)
+    bytes.set_u8(off, 64, (bytes.byte_at(off, 64) ?? 0) ^ 1)
+    test.assert_eq_str(said(hpkekem.encap(HpkeDhkemP256, off, ikm(2))),
+                       "hpke: the public key is not a valid key for this KEM")
+    test.case("the same refusals on the receiving side")
+    test.assert_eq_str(said(hpkekem.decap(HpkeDhkemX25519, bytes.zeros(32), x.secret)),
+                       "hpke: the public key is not a valid key for this KEM")
+    test.assert_eq_str(said(hpkekem.decap(HpkeDhkemP256, off, p.secret)),
+                       "hpke: the public key is not a valid key for this KEM")
+    test.assert_eq_str(said(hpkekem.auth_decap(HpkeDhkemP256, p.public, p.secret, off)),
+                       "hpke: the public key is not a valid key for this KEM")
+    test.case("a wrong sender public key in the authenticated encapsulation")
+    test.assert_eq_str(said(hpkekem.auth_encap(HpkeDhkemX25519, bytes.zeros(32), x.secret, ikm(2))),
+                       "hpke: the public key is not a valid key for this KEM")
+
+@test
+fn test_a_pre_shared_key_is_checked_before_anything_is_derived() [io]
+    let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha256, HpkeAes128Gcm)
+    let r = pair(HpkeDhkemX25519, 1)
+    let thin = HpkePsk { psk: bytes.zeros(31), id: bytes.from_str("id") }
+    let nameless = HpkePsk { psk: ikm(9), id: bytes.zeros(0) }
+    test.case("31 bytes of key is one short")
+    test.assert_eq_str(said(hpke.setup_sender(s, r.public, bytes.zeros(0), Some(thin), None, ikm(2))),
+                       "hpke: the pre-shared key is 31 bytes, it must be at least 32")
+    test.assert_eq_str(said(hpke.setup_recipient(s, r.public, r.secret, bytes.zeros(0), Some(thin), None)),
+                       "hpke: the pre-shared key is 31 bytes, it must be at least 32")
+    test.case("an empty identifier")
+    test.assert_eq_str(said(hpke.setup_sender(s, r.public, bytes.zeros(0), Some(nameless), None, ikm(2))),
+                       "hpke: the pre-shared key identifier is empty")
+    test.case("exactly 32 bytes is accepted")
+    let exact = HpkePsk { psk: ikm(9), id: bytes.from_str("id") }
+    test.assert_eq_str(said(hpke.setup_sender(s, r.public, bytes.zeros(0), Some(exact), None, ikm(2))), "ok")
+
+@test
+fn test_a_stream_of_messages_opens_in_order_for_every_kdf_and_aead() [io]
+    let kdfs = [HpkeHkdfSha256, HpkeHkdfSha384, HpkeHkdfSha512]
+    let aeads = [HpkeAes128Gcm, HpkeAes256Gcm, HpkeChaCha20Poly1305]
+    let r = pair(HpkeDhkemX25519, 1)
+    var tag = 10
+    for kdf in kdfs
+        for aead in aeads
+            tag = tag + 1
+            let s = suite_of(HpkeDhkemX25519, kdf, aead)
+            var send = hpke.setup_sender(s, r.public, bytes.from_str("stream"), None, None, ikm(tag))!
+            var recv = hpke.setup_recipient(s, send.enc, r.secret, bytes.from_str("stream"), None, None)!
+            test.assert_eq(hpke.sender_seq(send), 0)
+            for n in 0..3
+                let pt = bytes.from_str("message ${n}")
+                let ct = hpke.seal(var send, bytes.from_str("aad"), pt)!
+                test.assert_eq(bytes.len(ct), bytes.len(pt) + 16)
+                let back = hpke.open(var recv, bytes.from_str("aad"), ct)!
+                test.assert_eq_str(bytes.to_hex(back), bytes.to_hex(pt))
+            test.assert_eq(hpke.sender_seq(send), 3)
+            test.assert_eq(hpke.recipient_seq(recv), 3)
+
+@test
+fn test_the_same_message_sealed_twice_is_two_ciphertexts() [io]
+    let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha256, HpkeChaCha20Poly1305)
+    let r = pair(HpkeDhkemX25519, 1)
+    var send = hpke.setup_sender(s, r.public, bytes.zeros(0), None, None, ikm(2))!
+    let a = hpke.seal(var send, bytes.zeros(0), bytes.from_str("same"))!
+    let b = hpke.seal(var send, bytes.zeros(0), bytes.from_str("same"))!
+    test.assert_ne(bytes.to_hex(a), bytes.to_hex(b))
+
+@test
+fn test_a_message_that_does_not_authenticate_is_refused_and_moves_nothing() [io]
+    let r = pair(HpkeDhkemX25519, 1)
+    let kinds = [HpkeAes128Gcm, HpkeChaCha20Poly1305]
+    var tag = 30
+    for aead in kinds
+        tag = tag + 1
+        let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha256, aead)
+        var send = hpke.setup_sender(s, r.public, bytes.from_str("i"), None, None, ikm(tag))!
+        var recv = hpke.setup_recipient(s, send.enc, r.secret, bytes.from_str("i"), None, None)!
+        let ct = hpke.seal(var send, bytes.from_str("a"), bytes.from_str("payload"))!
+        test.case("a flipped bit in the ciphertext")
+        var bad = bytes.clone(ct)
+        bytes.set_u8(bad, 0, (bytes.byte_at(bad, 0) ?? 0) ^ 1)
+        test.assert_eq_str(said(hpke.open(var recv, bytes.from_str("a"), bad)), "hpke: the message did not open")
+        test.case("a flipped bit in the tag")
+        var badtag = bytes.clone(ct)
+        let last = bytes.len(badtag) - 1
+        bytes.set_u8(badtag, last, (bytes.byte_at(badtag, last) ?? 0) ^ 128)
+        test.assert_eq_str(said(hpke.open(var recv, bytes.from_str("a"), badtag)), "hpke: the message did not open")
+        test.case("a different aad")
+        test.assert_eq_str(said(hpke.open(var recv, bytes.from_str("b"), ct)), "hpke: the message did not open")
+        test.case("fewer bytes than a tag")
+        test.assert_eq_str(said(hpke.open(var recv, bytes.from_str("a"), bytes.zeros(15))), "hpke: the message did not open")
+        test.case("none of these moved the context: the real message still opens at sequence 0")
+        test.assert_eq(hpke.recipient_seq(recv), 0)
+        let back = hpke.open(var recv, bytes.from_str("a"), ct)!
+        test.assert_eq_str(bytes.to_hex(back), bytes.to_hex(bytes.from_str("payload")))
+        test.case("the same message again is a replay at sequence 1 and fails")
+        test.assert_eq_str(said(hpke.open(var recv, bytes.from_str("a"), ct)), "hpke: the message did not open")
+
+@test
+fn test_a_recipient_built_from_other_inputs_cannot_open() [io]
+    let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha256, HpkeAes128Gcm)
+    let r = pair(HpkeDhkemX25519, 1)
+    let sender = pair(HpkeDhkemX25519, 2)
+    let info = bytes.from_str("info")
+    let ct = hpke.seal_to(s, r.public, info, bytes.zeros(0), bytes.from_str("m"), Some(psk()), Some(sender.secret), ikm(3))!
+    test.case("all four inputs agree")
+    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, Some(psk()), Some(sender.public))), "ok")
+    test.case("the psk left out")
+    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, None, Some(sender.public))),
+                       "hpke: the message did not open")
+    test.case("the sender's key left out")
+    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, Some(psk()), None)),
+                       "hpke: the message did not open")
+    test.case("another sender's key")
+    let other = pair(HpkeDhkemX25519, 4)
+    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, Some(psk()), Some(other.public))),
+                       "hpke: the message did not open")
+    test.case("another info")
+    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, bytes.from_str("other"), bytes.zeros(0), ct.ciphertext, Some(psk()), Some(sender.public))),
+                       "hpke: the message did not open")
+    test.case("another psk of the same length")
+    let swapped = HpkePsk { psk: ikm(91), id: bytes.from_str("key 1") }
+    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, Some(swapped), Some(sender.public))),
+                       "hpke: the message did not open")
+    test.case("another psk identifier")
+    let renamed = HpkePsk { psk: ikm(90), id: bytes.from_str("key 2") }
+    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, Some(renamed), Some(sender.public))),
+                       "hpke: the message did not open")
+
+@test
+fn test_a_context_moves_forward_and_never_back() [io]
+    let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha256, HpkeChaCha20Poly1305)
+    let r = pair(HpkeDhkemX25519, 1)
+    var send = hpke.setup_sender(s, r.public, bytes.zeros(0), None, None, ikm(2))!
+    let _first = hpke.seal(var send, bytes.zeros(0), bytes.from_str("x"))!
+    test.case("a sender at sequence 1 cannot go back to 0")
+    test.assert_eq_str(said(hpke.sender_at(send, 0)), "hpke: the context is at sequence 1, it cannot go back to 0")
+    test.case("staying put and going forward are both fine")
+    test.assert_eq_str(said(hpke.sender_at(send, 1)), "ok")
+    let ahead = hpke.sender_at(send, 100)!
+    test.assert_eq(hpke.sender_seq(ahead), 100)
+    test.case("a recipient may be moved anywhere in range, a datagram receiver's freedom")
+    var recv = hpke.setup_recipient(s, send.enc, r.secret, bytes.zeros(0), None, None)!
+    let moved = hpke.recipient_at(recv, 0)!
+    test.assert_eq(hpke.recipient_seq(moved), 0)
+    test.assert_eq_str(said(hpke.recipient_at(recv, 0 - 1)), "hpke: the context has reached its message limit")
+
+@test
+fn test_the_sequence_number_stops_at_its_ceiling() [io]
+    let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha256, HpkeAes128Gcm)
+    let r = pair(HpkeDhkemX25519, 1)
+    let send0 = hpke.setup_sender(s, r.public, bytes.zeros(0), None, None, ikm(2))!
+    let recv0 = hpke.setup_recipient(s, send0.enc, r.secret, bytes.zeros(0), None, None)!
+    let last = hpke.HPKE_SEQUENCE_LIMIT - 1
+    var send = hpke.sender_at(send0, last)!
+    var recv = hpke.recipient_at(recv0, last)!
+    test.case("the last number is usable")
+    let ct = hpke.seal(var send, bytes.zeros(0), bytes.from_str("last"))!
+    let back = hpke.open(var recv, bytes.zeros(0), ct)!
+    test.assert_eq_str(bytes.to_hex(back), bytes.to_hex(bytes.from_str("last")))
+    test.case("the next one is the ceiling")
+    test.assert_eq_str(said(hpke.seal(var send, bytes.zeros(0), bytes.from_str("x"))),
+                       "hpke: the context has reached its message limit")
+    test.assert_eq_str(said(hpke.open(var recv, bytes.zeros(0), ct)),
+                       "hpke: the context has reached its message limit")
+    test.case("a context cannot be moved past the ceiling, but can be moved onto it")
+    test.assert_eq_str(said(hpke.sender_at(send0, hpke.HPKE_SEQUENCE_LIMIT + 1)),
+                       "hpke: the context has reached its message limit")
+    test.assert_eq_str(said(hpke.sender_at(send0, hpke.HPKE_SEQUENCE_LIMIT)), "ok")
+    test.assert_eq_str(said(hpke.recipient_at(recv0, hpke.HPKE_SEQUENCE_LIMIT + 1)),
+                       "hpke: the context has reached its message limit")
+
+@test
+fn test_an_export_only_context_exports_and_does_not_encrypt() [io]
+    let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha256, HpkeExportOnly)
+    let r = pair(HpkeDhkemX25519, 1)
+    var send = hpke.setup_sender(s, r.public, bytes.zeros(0), None, None, ikm(2))!
+    var recv = hpke.setup_recipient(s, send.enc, r.secret, bytes.zeros(0), None, None)!
+    test.case("no key and no nonce were derived")
+    test.assert_eq(bytes.len(send.schedule.key), 0)
+    test.assert_eq(bytes.len(send.schedule.base_nonce), 0)
+    test.case("seal and open are refused")
+    test.assert_eq_str(said(hpke.seal(var send, bytes.zeros(0), bytes.from_str("x"))), "hpke: this context is export-only")
+    test.assert_eq_str(said(hpke.open(var recv, bytes.zeros(0), bytes.zeros(32))), "hpke: this context is export-only")
+    test.case("the AEAD functions refuse the export-only identifier as well")
+    test.assert_eq_str(said(hpkeaead.seal(HpkeExportOnly, bytes.zeros(0), bytes.zeros(0), bytes.zeros(0), bytes.zeros(0))),
+                       "hpke: this context is export-only")
+    test.assert_eq_str(said(hpkeaead.open(HpkeExportOnly, bytes.zeros(0), bytes.zeros(0), bytes.zeros(0), bytes.zeros(0))),
+                       "hpke: this context is export-only")
+    test.case("the sender and the recipient export the same secret")
+    let a = hpke.export_sender(send, bytes.from_str("ctx"), 40)!
+    let b = hpke.export_recipient(recv, bytes.from_str("ctx"), 40)!
+    test.assert_eq_str(bytes.to_hex(a), bytes.to_hex(b))
+
+@test
+fn test_an_export_has_a_length_and_a_context() [io]
+    let s = suite_of(HpkeDhkemX25519, HpkeHkdfSha384, HpkeAes256Gcm)
+    let r = pair(HpkeDhkemX25519, 1)
+    let send = hpke.setup_sender(s, r.public, bytes.zeros(0), None, None, ikm(2))!
+    test.case("zero bytes, and one past 255 times Nh")
+    test.assert_eq_str(said(hpke.export_sender(send, bytes.zeros(0), 0)),
+                       "hpke: 0 bytes of export asked for, between 1 and 12240 can be produced")
+    test.assert_eq_str(said(hpke.export_sender(send, bytes.zeros(0), 12241)),
+                       "hpke: 12241 bytes of export asked for, between 1 and 12240 can be produced")
+    test.case("the longest export, 255 times 48, is produced")
+    let longest = hpke.export_sender(send, bytes.zeros(0), 12240)!
+    test.assert_eq(bytes.len(longest), 12240)
+    test.case("the length is part of the derivation, so a longer export does not extend a shorter one")
+    let short = hpke.export_sender(send, bytes.from_str("c"), 16)!
+    let long = hpke.export_sender(send, bytes.from_str("c"), 17)!
+    test.assert_ne(bytes.to_hex(short), bytes.to_hex(bytes.slice(long, 0, 16)))
+    test.case("two contexts give two secrets")
+    let other = hpke.export_sender(send, bytes.from_str("d"), 16)!
+    test.assert_ne(bytes.to_hex(short), bytes.to_hex(other))
+
+@test
+fn test_the_single_shot_interface_round_trips_over_both_curves() [io]
+    let kems = [HpkeDhkemX25519, HpkeDhkemP256]
+    var tag = 50
+    for kem in kems
+        tag = tag + 1
+        let s = suite_of(kem, HpkeHkdfSha256, HpkeAes128Gcm)
+        let r = pair(kem, tag)
+        let sender = pair(kem, tag + 100)
+        test.case("seal_to and open_from, base mode")
+        let sealed = hpke.seal_to(s, r.public, bytes.from_str("i"), bytes.from_str("a"), bytes.from_str("hello"), None, None, ikm(tag))!
+        test.assert_eq(bytes.len(sealed.enc), hpkesuite.enc_len(kem))
+        let back = hpke.open_from(s, sealed.enc, r.secret, bytes.from_str("i"), bytes.from_str("a"), sealed.ciphertext, None, None)!
+        test.assert_eq_str(bytes.to_hex(back), bytes.to_hex(bytes.from_str("hello")))
+        test.case("send_export and receive_export, auth mode")
+        let sent = hpke.send_export(s, r.public, bytes.from_str("i"), bytes.from_str("x"), 24, None, Some(sender.secret), ikm(tag + 1))!
+        let got = hpke.receive_export(s, sent.enc, r.secret, bytes.from_str("i"), bytes.from_str("x"), 24, None, Some(sender.public))!
+        test.assert_eq_str(bytes.to_hex(sent.value), bytes.to_hex(got))
+        test.case("send_export and receive_export refuse a length of zero")
+        test.assert_eq_str(said(hpke.send_export(s, r.public, bytes.zeros(0), bytes.zeros(0), 0, None, None, ikm(tag + 2))),
+                           "hpke: 0 bytes of export asked for, between 1 and 8160 can be produced")
+        test.assert_eq_str(said(hpke.receive_export(s, sent.enc, r.secret, bytes.zeros(0), bytes.zeros(0), 0, None, None)),
+                           "hpke: 0 bytes of export asked for, between 1 and 8160 can be produced")
+
+@test
+fn test_labeled_extract_and_expand_follow_the_rfc_strings() [io]
+    // LabeledExtract("", "x", "") under suite_id "S" is
+    // HKDF-Extract("", "HPKE-v1" || "S" || "x"); the value is the
+    // HMAC-SHA256 of that string under 32 zero bytes, computed with
+    // Python's hmac before it was written down:
+    //   hmac.new(b"\0"*32, b"HPKE-v1Sx", hashlib.sha256).hexdigest()
+    let prk = hpkekdf.labeled_extract(HkdfSha256, bytes.from_str("S"), bytes.zeros(0), "x", bytes.zeros(0))
+    test.assert_eq_str(bytes.to_hex(prk), "092f05fcfbbcc3ba5cb1d04340a3a222903fbff0741df1f1cec47f37f9613205")
+    // LabeledExpand(prk, "y", "in", 10) is HKDF-Expand(prk, I2OSP(10, 2) ||
+    // "HPKE-v1" || "S" || "y" || "in", 10), whose first block is
+    //   hmac.new(prk, b"\x00\x0aHPKE-v1Syin\x01", hashlib.sha256).digest()[:10]
+    let okm = hpkekdf.labeled_expand(HkdfSha256, bytes.from_str("S"), prk, "y", bytes.from_str("in"), 10)
+    test.assert_eq_str(bytes.to_hex(okm), "eebae259251505b5e153")

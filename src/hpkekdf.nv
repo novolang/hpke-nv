@@ -1,0 +1,47 @@
+// hpkekdf.nv — LabeledExtract and LabeledExpand, RFC 9180 section 4.
+//
+// Every key HPKE derives goes through these two functions.  Each one
+// prefixes its input with the string "HPKE-v1", the identifier of the
+// suite it runs under and a label naming the use, so two derivations
+// that differ in any of the three cannot give the same bytes.  KEM
+// derivations run under a `"KEM" || kem_id` suite identifier and the
+// key schedule under the `"HPKE" || kem_id || kdf_id || aead_id` one.
+
+use std.bytes
+use hkdf
+use hpkesuite
+
+// The version prefix every labeled input starts with.
+fn version() -> Bytes
+    bytes.from_str("HPKE-v1")
+
+// `LabeledExtract(salt, label, ikm)`: HKDF-Extract over
+// `"HPKE-v1" || suite_id || label || ikm`, written into a fresh
+// `hash_len(h)` byte pseudorandom key.
+//
+// An empty `salt` is the default salt of RFC 5869, which is how every
+// call in RFC 9180 except the `secret` of the key schedule spells it.
+pub fn labeled_extract(h: HkdfHash, suite_id: Bytes, salt: Bytes, label: Str, ikm: Bytes) -> Bytes []
+    let labeled = bytes.concat([version(), suite_id, bytes.from_str(label), ikm])
+    var prk = bytes.zeros(hkdf.hash_len(h))
+    // The buffer is one hash length, the only size `extract` accepts,
+    // so there is no refusal to read; the pseudorandom key is `prk`.
+    let _ = hkdf.extract(h, salt, labeled, var prk)
+    prk
+
+// `LabeledExpand(prk, label, info, L)`: HKDF-Expand over
+// `I2OSP(L, 2) || "HPKE-v1" || suite_id || label || info`, to `len`
+// bytes.
+//
+// `len` is the caller's to bound: `1 ..= 255 * hash_len(h)` and `prk`
+// at least one hash long.  Every call this package makes with a fixed
+// length meets that by construction; the one caller-supplied length,
+// the exporter's, is checked by `hpke.export_sender` and
+// `hpke.export_recipient` before it gets here.
+pub fn labeled_expand(h: HkdfHash, suite_id: Bytes, prk: Bytes, label: Str, info: Bytes, len: Int) -> Bytes []
+    let labeled = bytes.concat([bytes.u16_be(len), version(), suite_id, bytes.from_str(label), info])
+    var out = bytes.zeros(len)
+    // `out` is `len` bytes and the callers bound `len` as above, so the
+    // refusals of `expand` cannot be reached from here.
+    let _ = hkdf.expand(h, prk, labeled, var out)
+    out

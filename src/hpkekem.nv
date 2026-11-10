@@ -1,0 +1,267 @@
+// hpkekem.nv — DHKEM, RFC 9180 section 4.1, over X25519 and P-256.
+//
+// A KEM turns a recipient's public key into a fresh shared secret and an
+// encapsulation of it that only the recipient can open.  DHKEM does it
+// with one Diffie-Hellman exchange against an ephemeral key (two, for
+// the authenticated form: one against the ephemeral key and one against
+// the sender's own) and runs the result through HKDF-SHA256 with the
+// public keys that took part in it as context, so the shared secret is
+// bound to both ends.
+//
+// Keys cross this module as the bytes RFC 9180 section 7.1.1 defines:
+// an X25519 key is its 32 bytes and a P-256 public key is the SEC1
+// uncompressed point `04 || x || y`, 65 bytes.  A private key is the
+// scalar's bytes as `DeriveKeyPair` produced them: X25519 clamps inside
+// `x25519-nv`, so the unclamped 32 bytes are what is kept and sent
+// through here.
+//
+// The ephemeral key pair is derived from input keying material the
+// caller supplies (`ikm_e`).  This module draws no randomness, reads no
+// clock and performs no input or output; the layer rule for `core` makes
+// that the caller's half.
+
+use std.bytes
+use std.list
+use x25519
+use p256
+use hkdf
+use hpkesuite
+use hpkekdf
+
+// A private key and the public key it generates, both serialized.
+pub struct HpkeKeyPair
+    secret: Bytes
+    public: Bytes
+
+// What `encap` and `auth_encap` produce: the shared secret the sender
+// keeps and the encapsulated key it sends.
+pub struct HpkeEncapsulation
+    shared_secret: Bytes
+    enc: Bytes
+
+// A byte string of the empty value, the `""` salt and info of RFC 9180.
+fn empty() -> Bytes
+    bytes.zeros(0)
+
+// An X25519 private key from its bytes, or the refusal.
+fn x_secret(sk: Bytes) -> Result<x25519.X25519SecretKey, HpkeError>
+    match x25519.secret_key_from_bytes(bytes.to_byte_list(sk))
+        Ok(k)  => Ok(k)
+        Err(_) => Err(HpkeBadSecretKey)
+
+// An X25519 public key from its bytes, or the refusal.
+fn x_public(pk: Bytes) -> Result<x25519.X25519PublicKey, HpkeError>
+    match x25519.public_key_from_bytes(bytes.to_byte_list(pk))
+        Ok(k)  => Ok(k)
+        Err(_) => Err(HpkeBadPublicKey)
+
+// A P-256 private key from its bytes, or the refusal.
+fn nist_secret(sk: Bytes) -> Result<p256.SecretKey, HpkeError>
+    match p256.secret_key_from_bytes(bytes.to_byte_list(sk))
+        Ok(k)  => Ok(k)
+        Err(_) => Err(HpkeBadSecretKey)
+
+// A P-256 public key from the SEC1 uncompressed point, or the refusal.
+//
+// The lead byte and the length are checked here; whether the point is
+// on the curve is checked by `p256.ecdh` when the key is used, which is
+// the point at which RFC 9180 section 7.1.4 asks for it (`DeserializePublicKey`
+// "performs validation").
+fn nist_public(pk: Bytes) -> Result<p256.PublicKey, HpkeError>
+    if bytes.len(pk) != 65 or (bytes.byte_at(pk, 0) ?? 0) != 4
+        Err(HpkeBadPublicKey)
+    else
+        let x = bytes.to_byte_list(bytes.slice(pk, 1, 33))
+        let y = bytes.to_byte_list(bytes.slice(pk, 33, 65))
+        match p256.public_key_from_bytes(x, y)
+            Ok(k)  => Ok(k)
+            // cov: skip — `public_key_from_bytes` refuses only a coordinate that is not 32 bytes, and both are 32 here
+            Err(_) => Err(HpkeBadPublicKey)
+
+// The serialized public key for a private key.
+//
+// Refuses `HpkeBadSecretKey` for bytes that are not a private key of
+// `kem`.
+//
+// ```novo
+// use std.bytes
+// use hpkekem
+// use hpkesuite
+//
+// fn main() [io]
+//     let sk = bytes.zeros(32)
+//     match hpkekem.public_of(HpkeDhkemX25519, sk)
+//         Ok(pk) => println("${bytes.len(pk)}")
+//         Err(_) => println("refused")
+// ```
+pub fn public_of(kem: HpkeKem, sk: Bytes) -> Result<Bytes, HpkeError> []
+    match kem
+        HpkeDhkemX25519 => x_public_of(sk)
+        HpkeDhkemP256   => nist_public_of(sk)
+
+fn x_public_of(sk: Bytes) -> Result<Bytes, HpkeError>
+    let k = x_secret(sk)!
+    Ok(bytes.from_byte_list(x25519.public_key_bytes(x25519.public_key_of(k))))
+
+fn nist_public_of(sk: Bytes) -> Result<Bytes, HpkeError>
+    let k = nist_secret(sk)!
+    match p256.key_pair_from_secret(k)
+        // cov: skip — `key_pair_from_secret` refuses only a scalar `secret_key_from_bytes` already refused, so a key that got here cannot be refused
+        Err(_)   => Err(HpkeBadSecretKey)
+        Ok(pair) =>
+            let point = bytes.from_byte_list(p256.public_key_bytes(pair.public))
+            Ok(bytes.concat([bytes.u8(4), point]))
+
+// The Diffie-Hellman function of the KEM: `DH(sk, pk)`.
+//
+// X25519 refuses the all-zero output as RFC 9180 section 7.1.4
+// requires, and P-256 returns the X coordinate of the shared point.
+// Either refusal of the public key is `HpkeBadPublicKey`.
+fn dh(kem: HpkeKem, sk: Bytes, pk: Bytes) -> Result<Bytes, HpkeError>
+    match kem
+        HpkeDhkemX25519 =>
+            let k = x_secret(sk)!
+            let p = x_public(pk)!
+            match x25519.diffie_hellman(k, p)
+                Ok(shared) => Ok(bytes.from_byte_list(shared))
+                Err(_)     => Err(HpkeBadPublicKey)
+        HpkeDhkemP256   =>
+            let k = nist_secret(sk)!
+            let p = nist_public(pk)!
+            match p256.ecdh(k, p)
+                Ok(shared) => Ok(bytes.from_byte_list(shared))
+                Err(_)     => Err(HpkeBadPublicKey)
+
+// The private key `DeriveKeyPair` derives for X25519 (RFC 9180 section 7.1.3).
+fn derive_x(ikm: Bytes) -> Bytes
+    let sid = hpkesuite.kem_suite_id(HpkeDhkemX25519)
+    let prk = hpkekdf.labeled_extract(HkdfSha256, sid, empty(), "dkp_prk", ikm)
+    hpkekdf.labeled_expand(HkdfSha256, sid, prk, "sk", empty(), 32)
+
+// The candidate numbered `counter` for a P-256 private key, and the
+// ones after it until one is a valid scalar (RFC 9180 section 7.1.3).
+//
+// The bitmask for P-256 is 0xff, which clears nothing, so the candidate
+// is used as it comes out of `LabeledExpand`.  Each candidate is outside
+// `1 ..= n-1` with probability about 2^-32, so the first one is the
+// answer in practice.
+fn derive_nist(prk: Bytes, counter: Int) -> Result<Bytes, HpkeError>
+    let sid = hpkesuite.kem_suite_id(HpkeDhkemP256)
+    let candidate = hpkekdf.labeled_expand(HkdfSha256, sid, prk, "candidate", bytes.u8(counter), 32)
+    match p256.secret_key_from_bytes(bytes.to_byte_list(candidate))
+        Ok(_)  => Ok(candidate)
+        // cov: skip — a candidate is rejected with probability about 2^-32 and no input keying material that triggers it is known
+        Err(_) => derive_nist_next(prk, counter)
+
+// The next candidate, or the refusal after the 256th.
+//
+// cov: skip — reached only from the rejected-candidate arm above
+fn derive_nist_next(prk: Bytes, counter: Int) -> Result<Bytes, HpkeError>
+    if counter >= 255
+        Err(HpkeDeriveKeyFailed)
+    else
+        derive_nist(prk, counter + 1)
+
+// `DeriveKeyPair(ikm)` of RFC 9180 section 7.1.3: the key pair a KEM
+// derives from input keying material.
+//
+// `ikm` must be at least as long as the KEM's private key, 32 bytes for
+// both KEMs here; a shorter one is `HpkeIkmTooShort`.  The same `ikm`
+// always gives the same key pair, which is why it must be fresh random
+// bytes for an ephemeral key and must never be reused for a second one
+// (RFC 9180 section 9.2.2).
+//
+// ```novo
+// use std.bytes
+// use hpkekem
+// use hpkesuite
+//
+// fn main() [io]
+//     match hpkekem.derive_key_pair(HpkeDhkemX25519, bytes.zeros(32))
+//         Ok(pair) => println("${bytes.len(pair.public)}")
+//         Err(_)   => println("refused")
+// ```
+pub fn derive_key_pair(kem: HpkeKem, ikm: Bytes) -> Result<HpkeKeyPair, HpkeError> []
+    let want = hpkesuite.secret_key_len(kem)
+    if bytes.len(ikm) < want
+        Err(HpkeIkmTooShort(bytes.len(ikm), want))
+    else
+        let sk = derive_sk(kem, ikm)!
+        let pk = public_of(kem, sk)!
+        Ok(HpkeKeyPair { secret: sk, public: pk })
+
+fn derive_sk(kem: HpkeKem, ikm: Bytes) -> Result<Bytes, HpkeError>
+    match kem
+        HpkeDhkemX25519 => Ok(derive_x(ikm))
+        HpkeDhkemP256   =>
+            let sid = hpkesuite.kem_suite_id(HpkeDhkemP256)
+            let prk = hpkekdf.labeled_extract(HkdfSha256, sid, empty(), "dkp_prk", ikm)
+            derive_nist(prk, 0)
+
+// `ExtractAndExpand(dh, kem_context)` of RFC 9180 section 4.1.
+fn extract_and_expand(kem: HpkeKem, shared: Bytes, kem_context: Bytes) -> Bytes
+    let sid = hpkesuite.kem_suite_id(kem)
+    let prk = hpkekdf.labeled_extract(HkdfSha256, sid, empty(), "eae_prk", shared)
+    hpkekdf.labeled_expand(HkdfSha256, sid, prk, "shared_secret", kem_context, hpkesuite.secret_len(kem))
+
+// `Encap(pkR)`: a shared secret for the recipient `pk_r` and the
+// encapsulated key to send it.
+//
+// The ephemeral key pair comes from `ikm_e`.  Refuses
+// `HpkeIkmTooShort` for short input keying material and
+// `HpkeBadPublicKey` for a recipient key that is the wrong width, is not
+// on the curve, or gives the all-zero X25519 output.
+//
+// ```novo
+// use std.bytes
+// use hpkekem
+// use hpkesuite
+//
+// fn main() [io]
+//     let sk_r = bytes.zeros(32)
+//     match hpkekem.public_of(HpkeDhkemX25519, sk_r)
+//         Err(_)   => println("refused")
+//         Ok(pk_r) =>
+//             match hpkekem.encap(HpkeDhkemX25519, pk_r, bytes.zeros(32))
+//                 Ok(e)  => println("${bytes.len(e.enc)}")
+//                 Err(_) => println("refused")
+// ```
+pub fn encap(kem: HpkeKem, pk_r: Bytes, ikm_e: Bytes) -> Result<HpkeEncapsulation, HpkeError> []
+    let eph = derive_key_pair(kem, ikm_e)!
+    let shared = dh(kem, eph.secret, pk_r)!
+    let context = bytes.concat([eph.public, pk_r])
+    Ok(HpkeEncapsulation { shared_secret: extract_and_expand(kem, shared, context), enc: eph.public })
+
+// `Decap(enc, skR)`: the shared secret of the encapsulation `enc` for
+// the recipient `sk_r`.
+//
+// Refuses `HpkeBadSecretKey` for a private key of the wrong shape and
+// `HpkeBadPublicKey` for an `enc` that is not a valid public key.
+pub fn decap(kem: HpkeKem, enc: Bytes, sk_r: Bytes) -> Result<Bytes, HpkeError> []
+    let pk_r = public_of(kem, sk_r)!
+    let shared = dh(kem, sk_r, enc)!
+    Ok(extract_and_expand(kem, shared, bytes.concat([enc, pk_r])))
+
+// `AuthEncap(pkR, skS)`: as `encap`, with the sender's private key
+// `sk_s` mixed in, so the recipient learns who sent it.
+//
+// Refuses what `encap` refuses and `HpkeBadSecretKey` for `sk_s`.
+pub fn auth_encap(kem: HpkeKem, pk_r: Bytes, sk_s: Bytes, ikm_e: Bytes) -> Result<HpkeEncapsulation, HpkeError> []
+    let eph = derive_key_pair(kem, ikm_e)!
+    let pk_s = public_of(kem, sk_s)!
+    let first = dh(kem, eph.secret, pk_r)!
+    let second = dh(kem, sk_s, pk_r)!
+    let context = bytes.concat([eph.public, pk_r, pk_s])
+    let shared = bytes.concat([first, second])
+    Ok(HpkeEncapsulation { shared_secret: extract_and_expand(kem, shared, context), enc: eph.public })
+
+// `AuthDecap(enc, skR, pkS)`: the shared secret of an authenticated
+// encapsulation from the sender whose public key is `pk_s`.
+//
+// Refuses what `decap` refuses and `HpkeBadPublicKey` for `pk_s`.
+pub fn auth_decap(kem: HpkeKem, enc: Bytes, sk_r: Bytes, pk_s: Bytes) -> Result<Bytes, HpkeError> []
+    let pk_r = public_of(kem, sk_r)!
+    let first = dh(kem, sk_r, enc)!
+    let second = dh(kem, sk_r, pk_s)!
+    let context = bytes.concat([enc, pk_r, pk_s])
+    Ok(extract_and_expand(kem, bytes.concat([first, second]), context))

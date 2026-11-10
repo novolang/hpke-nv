@@ -1,0 +1,235 @@
+// hpkesuite.nv — the identifiers of RFC 9180 section 7 and the sizes they imply.
+//
+// A cipher suite is three choices made together: a key encapsulation
+// mechanism (KEM), a key derivation function (KDF) and an authenticated
+// encryption algorithm (AEAD).  Each choice is a value of an enum here,
+// so a caller whose suite arrives at run time, out of a protocol field,
+// passes it on without a branch.  The numbers the RFC assigns to them
+// (the registry of RFC 9180 section 7) are the `*_id` functions, and the
+// lengths it derives from them (`Nh`, `Nk`, `Nn`, `Nt`, `Nsecret`,
+// `Nenc`, `Npk`, `Nsk`) are the `*_len` functions.
+//
+// This module holds no cryptography.  Every function is a table lookup.
+
+use std.bytes
+use hkdf
+
+// The key encapsulation mechanisms this package carries.
+//
+// Both are DHKEM (RFC 9180 section 4.1) with HKDF-SHA256 as the KDF
+// inside the KEM, which is the only KDF the two registry rows for these
+// curves name.  DHKEM(P-384, HKDF-SHA384) and DHKEM(P-521, HKDF-SHA512)
+// have no curve arithmetic behind them in the registry yet, and X448
+// likewise; they are not variants of this enum.
+pub enum HpkeKem
+    // DHKEM(X25519, HKDF-SHA256), kem_id 0x0020.  A 32-byte public key,
+    // a 32-byte private key, a 32-byte encapsulated key.
+    HpkeDhkemX25519
+    // DHKEM(P-256, HKDF-SHA256), kem_id 0x0010.  A 65-byte public key
+    // (the SEC1 uncompressed point), a 32-byte private key, a 65-byte
+    // encapsulated key.
+    HpkeDhkemP256
+
+// The key derivation function of the key schedule.
+//
+// HKDF over SHA-256, SHA-384 or SHA-512 (RFC 9180 section 7.2).  The
+// KDF is independent of the KEM's own use of HKDF-SHA256, which is how
+// RFC 9180 appendix A.4 pairs a P-256 KEM with HKDF-SHA512.
+pub enum HpkeKdf
+    // HKDF-SHA256, kdf_id 0x0001.  `Nh` is 32.
+    HpkeHkdfSha256
+    // HKDF-SHA384, kdf_id 0x0002.  `Nh` is 48.
+    HpkeHkdfSha384
+    // HKDF-SHA512, kdf_id 0x0003.  `Nh` is 64.
+    HpkeHkdfSha512
+
+// The authenticated encryption algorithm of the context.
+pub enum HpkeAead
+    // AES-128-GCM, aead_id 0x0001.  A 16-byte key, a 12-byte nonce, a
+    // 16-byte tag.
+    HpkeAes128Gcm
+    // AES-256-GCM, aead_id 0x0002.  A 32-byte key, a 12-byte nonce, a
+    // 16-byte tag.
+    HpkeAes256Gcm
+    // ChaCha20-Poly1305 of RFC 8439, aead_id 0x0003.  A 32-byte key, a
+    // 12-byte nonce, a 16-byte tag.
+    HpkeChaCha20Poly1305
+    // The export-only identifier, aead_id 0xFFFF.  The key schedule
+    // runs, no key or nonce is derived, and `seal` and `open` are
+    // refused.  Only the secret export is available.
+    HpkeExportOnly
+
+// The mode of RFC 9180 section 5, as a value.
+//
+// It is never chosen directly: it follows from which optional inputs a
+// setup call was given, and `hpke.mode_of` answers it.
+pub enum HpkeMode
+    // Mode 0x00: no pre-shared key, no sender authentication.
+    HpkeModeBase
+    // Mode 0x01: a pre-shared key and its identifier.
+    HpkeModePsk
+    // Mode 0x02: the sender authenticates with a private key of its own.
+    HpkeModeAuth
+    // Mode 0x03: both of the above.
+    HpkeModeAuthPsk
+
+// One cipher suite: a KEM, a KDF and an AEAD.
+pub struct HpkeSuite
+    kem: HpkeKem
+    kdf: HpkeKdf
+    aead: HpkeAead
+
+// Why a call was refused.
+//
+// Every variant is about the arguments or the message, never about the
+// arithmetic.  `HpkeOpenFailed` carries nothing on purpose: a recipient
+// may learn that a message did not open and nothing about why.
+pub enum HpkeError
+    // A private key that is not the width the KEM's private keys have,
+    // or that names no valid scalar.
+    HpkeBadSecretKey
+    // A public key or encapsulated key that is the wrong width, is not
+    // a point of the curve, or whose Diffie-Hellman output is the
+    // all-zero value RFC 9180 section 7.1.4 requires a KEM to refuse.
+    HpkeBadPublicKey
+    // The input keying material of `derive_key_pair` was shorter than
+    // the KEM's private key (RFC 9180 section 7.1.3).  `got` and `want`
+    // are lengths.
+    HpkeIkmTooShort(got: Int, want: Int)
+    // The 256 candidates `DeriveKeyPair` tries for a P-256 private key
+    // were all out of range.  A caller meets this with probability about
+    // 2^-8192.
+    HpkeDeriveKeyFailed
+    // A pre-shared key shorter than 32 bytes (RFC 9180 section 9.5).
+    HpkePskTooShort(got: Int, want: Int)
+    // A pre-shared key identifier of length zero, in a mode that
+    // carries a pre-shared key.
+    HpkePskIdEmpty
+    // An exporter length that is zero or past `255 * Nh`.
+    HpkeExportLength(want: Int, most: Int)
+    // The message did not authenticate.  Nothing else is said.
+    HpkeOpenFailed
+    // `seal` or `open` on a context built with `HpkeExportOnly`.
+    HpkeExportOnlyContext
+    // The sequence number of the context has reached its ceiling, so
+    // one more message would reuse a nonce.
+    HpkeMessageLimit
+    // A request to move a context to a sequence number it has already
+    // passed.  Going back would reuse a nonce.
+    HpkeSequenceBackwards(at: Int, asked: Int)
+
+// What went wrong, in words, for a caller that logs rather than
+// branches.
+impl Error for HpkeError
+    fn message(self) -> Str
+        match self
+            HpkeBadSecretKey                 => "hpke: the private key is not a valid key for this KEM"
+            HpkeBadPublicKey                 => "hpke: the public key is not a valid key for this KEM"
+            HpkeIkmTooShort(got, want)       => "hpke: the input keying material is ${got} bytes, it must be at least ${want}"
+            HpkeDeriveKeyFailed              => "hpke: no private key could be derived from the input keying material"
+            HpkePskTooShort(got, want)       => "hpke: the pre-shared key is ${got} bytes, it must be at least ${want}"
+            HpkePskIdEmpty                   => "hpke: the pre-shared key identifier is empty"
+            HpkeExportLength(want, most)     => "hpke: ${want} bytes of export asked for, between 1 and ${most} can be produced"
+            HpkeOpenFailed                   => "hpke: the message did not open"
+            HpkeExportOnlyContext            => "hpke: this context is export-only"
+            HpkeMessageLimit                 => "hpke: the context has reached its message limit"
+            HpkeSequenceBackwards(at, asked) => "hpke: the context is at sequence ${at}, it cannot go back to ${asked}"
+
+// The KEM's `kem_id` (RFC 9180 section 7.1).
+pub fn kem_id(k: HpkeKem) -> Int []
+    match k
+        HpkeDhkemX25519 => 0x0020
+        HpkeDhkemP256   => 0x0010
+
+// The KDF's `kdf_id` (RFC 9180 section 7.2).
+pub fn kdf_id(k: HpkeKdf) -> Int []
+    match k
+        HpkeHkdfSha256 => 0x0001
+        HpkeHkdfSha384 => 0x0002
+        HpkeHkdfSha512 => 0x0003
+
+// The AEAD's `aead_id` (RFC 9180 section 7.3).
+pub fn aead_id(a: HpkeAead) -> Int []
+    match a
+        HpkeAes128Gcm        => 0x0001
+        HpkeAes256Gcm        => 0x0002
+        HpkeChaCha20Poly1305 => 0x0003
+        HpkeExportOnly       => 0xFFFF
+
+// The mode byte of RFC 9180 table 1.
+pub fn mode_id(m: HpkeMode) -> Int []
+    match m
+        HpkeModeBase    => 0x00
+        HpkeModePsk     => 0x01
+        HpkeModeAuth    => 0x02
+        HpkeModeAuthPsk => 0x03
+
+// `Nsecret`: the length of the shared secret a KEM produces.  32 for
+// both KEMs here.
+pub fn secret_len(k: HpkeKem) -> Int []
+    match k
+        HpkeDhkemX25519 => 32
+        HpkeDhkemP256   => 32
+
+// `Nenc`: the length of an encapsulated key.
+pub fn enc_len(k: HpkeKem) -> Int []
+    match k
+        HpkeDhkemX25519 => 32
+        HpkeDhkemP256   => 65
+
+// `Npk`: the length of a serialized public key.
+pub fn public_key_len(k: HpkeKem) -> Int []
+    match k
+        HpkeDhkemX25519 => 32
+        HpkeDhkemP256   => 65
+
+// `Nsk`: the length of a serialized private key.
+pub fn secret_key_len(k: HpkeKem) -> Int []
+    match k
+        HpkeDhkemX25519 => 32
+        HpkeDhkemP256   => 32
+
+// `Nh`: the output length of the KDF's hash.
+pub fn hash_len(k: HpkeKdf) -> Int []
+    match k
+        HpkeHkdfSha256 => 32
+        HpkeHkdfSha384 => 48
+        HpkeHkdfSha512 => 64
+
+// `Nk`: the length of an AEAD key.  Zero for the export-only AEAD.
+pub fn key_len(a: HpkeAead) -> Int []
+    match a
+        HpkeAes128Gcm        => 16
+        HpkeAes256Gcm        => 32
+        HpkeChaCha20Poly1305 => 32
+        HpkeExportOnly       => 0
+
+// `Nn`: the length of an AEAD nonce.  Zero for the export-only AEAD.
+pub fn nonce_len(a: HpkeAead) -> Int []
+    match a
+        HpkeExportOnly => 0
+        _              => 12
+
+// `Nt`: the length of an AEAD tag.  Zero for the export-only AEAD.
+pub fn tag_len(a: HpkeAead) -> Int []
+    match a
+        HpkeExportOnly => 0
+        _              => 16
+
+// The `hkdf-nv` hash that realises `k`.
+pub fn hkdf_hash(k: HpkeKdf) -> HkdfHash []
+    match k
+        HpkeHkdfSha256 => HkdfSha256
+        HpkeHkdfSha384 => HkdfSha384
+        HpkeHkdfSha512 => HkdfSha512
+
+// The `suite_id` of the KEM (RFC 9180 section 4.1): `"KEM"` then the
+// `kem_id` as two bytes.
+pub fn kem_suite_id(k: HpkeKem) -> Bytes []
+    bytes.concat([bytes.from_str("KEM"), bytes.u16_be(kem_id(k))])
+
+// The `suite_id` of the whole suite (RFC 9180 section 5.1): `"HPKE"`
+// then the `kem_id`, `kdf_id` and `aead_id` as two bytes each.
+pub fn suite_id(s: HpkeSuite) -> Bytes []
+    bytes.concat([bytes.from_str("HPKE"), bytes.u16_be(kem_id(s.kem)),
+                  bytes.u16_be(kdf_id(s.kdf)), bytes.u16_be(aead_id(s.aead))])

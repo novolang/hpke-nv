@@ -1,0 +1,77 @@
+// hpkeaead.nv — the AEAD seam of RFC 9180 section 7.3.
+//
+// One `seal` and one `open` that dispatch on the suite's AEAD to
+// crypto-nv's AES-GCM or chacha20-nv's ChaCha20-Poly1305.  Both produce
+// the ciphertext followed by a 16-byte tag, which is the layout RFC 9180
+// section 5.2 names and the one the appendix A vectors are in.
+//
+// The nonce is the context's business, computed from the base nonce and
+// the sequence number; this module takes it as it is.  A key of the
+// wrong width cannot reach it, because the key is always one the key
+// schedule derived at the AEAD's own `Nk`.
+
+use std.bytes
+use aes
+use gcm
+use cc20aead
+use hpkesuite
+
+// Seal `plaintext` under `key` and `nonce` with `aad` authenticated.
+//
+// The answer is the ciphertext and then the tag, `Nt` bytes longer than
+// the plaintext.  Refuses `HpkeExportOnlyContext` for the export-only
+// AEAD, which has no key.
+pub fn seal(aead: HpkeAead, key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, HpkeError> []
+    match aead
+        HpkeExportOnly       => Err(HpkeExportOnlyContext)
+        HpkeChaCha20Poly1305 => Ok(chacha_seal(key, nonce, aad, plaintext))
+        _                    => Ok(gcm_seal(key, nonce, aad, plaintext))
+
+// Open `sealed`, the ciphertext followed by its tag, under `key` and
+// `nonce` with `aad`.
+//
+// Refuses `HpkeOpenFailed` when the tag does not match or when `sealed`
+// is shorter than a tag, and `HpkeExportOnlyContext` for the export-only
+// AEAD.  Nothing of the plaintext is produced on a refusal.
+pub fn open(aead: HpkeAead, key: Bytes, nonce: Bytes, aad: Bytes, sealed: Bytes) -> Result<Bytes, HpkeError> []
+    match aead
+        HpkeExportOnly       => Err(HpkeExportOnlyContext)
+        HpkeChaCha20Poly1305 => chacha_open(key, nonce, aad, sealed)
+        _                    => gcm_open(key, nonce, aad, sealed)
+
+// ChaCha20-Poly1305 into a buffer of exactly the sealed length.
+//
+// The key is 32 bytes and the nonce 12 by the key schedule, and the
+// buffer is `seal_len` of the plaintext, so `cc20aead.seal` has nothing
+// to refuse and the count it answers is the buffer's length.
+fn chacha_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Bytes
+    var c = bytes.cursor_le(bytes.zeros(cc20aead.seal_len(bytes.len(plaintext))))
+    let _ = cc20aead.seal(key, nonce, aad, plaintext, var c)
+    c.finish()
+
+fn chacha_open(key: Bytes, nonce: Bytes, aad: Bytes, sealed: Bytes) -> Result<Bytes, HpkeError>
+    match cc20aead.open_len(bytes.len(sealed))
+        Err(_) => Err(HpkeOpenFailed)
+        Ok(n)  =>
+            var c = bytes.cursor_le(bytes.zeros(n))
+            match cc20aead.open(key, nonce, aad, sealed, var c)
+                Err(_) => Err(HpkeOpenFailed)
+                Ok(_)  => Ok(c.finish())
+
+// AES-GCM under a 16- or 32-byte key.  The key schedule hands this a
+// key of the AEAD's own width, and the nonce is 12 bytes, which are the
+// only inputs `aes.expand_key` and `gcm.seal` can refuse.
+fn gcm_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Bytes
+    match aes.expand_key(key)
+        // cov: skip — the key schedule derives exactly Nk bytes, a width `expand_key` always takes
+        None    => bytes.zeros(0)
+        Some(k) => gcm.seal(k, nonce, aad, plaintext) ?? bytes.zeros(0)
+
+fn gcm_open(key: Bytes, nonce: Bytes, aad: Bytes, sealed: Bytes) -> Result<Bytes, HpkeError>
+    match aes.expand_key(key)
+        // cov: skip — the key schedule derives exactly Nk bytes, a width `expand_key` always takes
+        None    => Err(HpkeOpenFailed)
+        Some(k) =>
+            match gcm.open(k, nonce, aad, sealed)
+                Some(pt) => Ok(pt)
+                None     => Err(HpkeOpenFailed)

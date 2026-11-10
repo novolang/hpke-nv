@@ -1,0 +1,407 @@
+// hpke.nv — Hybrid Public Key Encryption, RFC 9180.
+//
+// HPKE encrypts a message to a recipient's public key.  The sender runs
+// a KEM against that key to get a shared secret and an encapsulated
+// key `enc`, feeds the secret through a key schedule that also takes the
+// application's `info`, and ends with an AEAD key, a base nonce and an
+// exporter secret.  That triple is a context.  The recipient takes `enc`
+// and its private key to the same triple.
+//
+// RFC 9180 defines four modes: base, with nothing but the recipient's
+// key; psk, with a pre-shared key both sides hold; auth, where the
+// sender also proves possession of a private key; and auth_psk, both.
+// Here the mode follows from which optional inputs are given.  A
+// `HpkePsk` selects the psk modes, and a sender private key (on the
+// receiving side, the sender's public key) selects the auth modes.
+// `mode_of` answers which of the four a pair of inputs is.
+//
+// The ephemeral key of the sender comes from `ikm_e`, input keying
+// material the caller draws from a cryptographically secure generator,
+// one fresh value per setup.  Reusing an `ikm_e` reuses the ephemeral
+// key and the shared secret, which RFC 9180 section 9.2.2 forbids.  It is
+// an argument so that the module performs no effects and so that the
+// vectors of appendix A, which fix it, can be reproduced.
+//
+// The functions come in three groups.
+//
+//   setup_sender, setup_recipient     the context interface, section 5.1
+//   seal, open, export_*              what a context does, sections 5.2 and 5.3
+//   seal_to, open_from,               the single-shot interface, section 6
+//   send_export, receive_export
+//
+// A sender context seals and a recipient context opens, and they are
+// different types.  Each carries a sequence number that the nonce is
+// derived from and that advances by one per message, so `seal` and
+// `open` take their context as `var`.
+
+use std.bytes
+use hpkesuite
+use hpkekdf
+use hpkekem
+use hpkeaead
+
+// The sequence number at which a context stops: the largest one it uses
+// is this minus one.
+//
+// RFC 9180 section 5.2 fails at `2^(8*Nn) - 1`, which for the 12-byte
+// nonces of every AEAD here is 2^96 - 1.  The sequence number here is a
+// 63-bit `Int`, so the ceiling is the largest power of two the `Int`
+// holds: 2^62.  No deployment sends that many messages under one key.
+pub const HPKE_SEQUENCE_LIMIT = 4611686018427387904
+
+// The shortest pre-shared key accepted, in bytes (RFC 9180 section 9.5).
+pub const HPKE_PSK_MIN_BYTES = 32
+
+// A pre-shared key and the identifier the two sides use to agree which
+// key it is.
+//
+// Both must be non-empty: the psk modes exist for the case where they
+// are, and RFC 9180 section 5.1 refuses the mismatch.  The key must
+// hold at least `HPKE_PSK_MIN_BYTES` bytes of entropy.
+pub struct HpkePsk
+    psk: Bytes
+    id: Bytes
+
+// The three secrets of the key schedule (RFC 9180 section 5.1), with
+// the suite they belong to.
+//
+// `key` and `base_nonce` are empty under `HpkeExportOnly`.
+pub struct HpkeSchedule
+    suite: HpkeSuite
+    key: Bytes
+    base_nonce: Bytes
+    exporter_secret: Bytes
+
+// A sender context: the encapsulated key to send, and the state that
+// seals.
+pub struct HpkeSender
+    enc: Bytes
+    schedule: HpkeSchedule
+    var seq: Int
+
+// A recipient context: the state that opens.
+pub struct HpkeRecipient
+    schedule: HpkeSchedule
+    var seq: Int
+
+// What the single-shot `seal_to` produces: the encapsulated key and the
+// ciphertext, to be sent together.
+pub struct HpkeSealed
+    enc: Bytes
+    ciphertext: Bytes
+
+// What the single-shot `send_export` produces: the encapsulated key to
+// send and the secret the sender keeps.
+pub struct HpkeExported
+    enc: Bytes
+    value: Bytes
+
+// The empty byte string of the RFC's `""` arguments.
+fn empty() -> Bytes
+    bytes.zeros(0)
+
+// The mode that a pair of optional inputs selects.
+//
+// ```novo
+// use std.bytes
+// use hpke
+// use hpkesuite
+//
+// fn main() [io]
+//     let psk = HpkePsk { psk: bytes.zeros(32), id: bytes.from_str("key 1") }
+//     println("${hpkesuite.mode_id(hpke.mode_of(Some(psk), None))}")   // 1
+// ```
+pub fn mode_of(psk: ?HpkePsk, sender_key: ?Bytes) -> HpkeMode []
+    match psk
+        Some(_) =>
+            match sender_key
+                Some(_) => HpkeModeAuthPsk
+                None    => HpkeModePsk
+        None    =>
+            match sender_key
+                Some(_) => HpkeModeAuth
+                None    => HpkeModeBase
+
+// The psk and its identifier as the key schedule takes them: both empty
+// when there is no pre-shared key, and checked when there is.
+fn psk_inputs(psk: ?HpkePsk) -> Result<HpkePsk, HpkeError>
+    match psk
+        None    => Ok(HpkePsk { psk: empty(), id: empty() })
+        Some(p) =>
+            if bytes.len(p.psk) < HPKE_PSK_MIN_BYTES
+                Err(HpkePskTooShort(bytes.len(p.psk), HPKE_PSK_MIN_BYTES))
+            else if bytes.len(p.id) == 0
+                Err(HpkePskIdEmpty)
+            else
+                Ok(p)
+
+// `KeySchedule(mode, shared_secret, info, psk, psk_id)` of RFC 9180
+// section 5.1.
+fn key_schedule(suite: HpkeSuite, mode: HpkeMode, shared_secret: Bytes, info: Bytes, p: HpkePsk) -> HpkeSchedule
+    let sid = hpkesuite.suite_id(suite)
+    let h = hpkesuite.hkdf_hash(suite.kdf)
+    let psk_id_hash = hpkekdf.labeled_extract(h, sid, empty(), "psk_id_hash", p.id)
+    let info_hash = hpkekdf.labeled_extract(h, sid, empty(), "info_hash", info)
+    let context = bytes.concat([bytes.u8(hpkesuite.mode_id(mode)), psk_id_hash, info_hash])
+    let secret = hpkekdf.labeled_extract(h, sid, shared_secret, "secret", p.psk)
+    HpkeSchedule {
+        suite: suite,
+        key: hpkekdf.labeled_expand(h, sid, secret, "key", context, hpkesuite.key_len(suite.aead)),
+        base_nonce: hpkekdf.labeled_expand(h, sid, secret, "base_nonce", context, hpkesuite.nonce_len(suite.aead)),
+        exporter_secret: hpkekdf.labeled_expand(h, sid, secret, "exp", context, hpkesuite.hash_len(suite.kdf))
+    }
+
+// The encapsulation for a sender: `Encap`, or `AuthEncap` when it
+// holds a private key.
+fn encapsulate(kem: HpkeKem, pk_r: Bytes, sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeEncapsulation, HpkeError>
+    match sender_key
+        None    => hpkekem.encap(kem, pk_r, ikm_e)
+        Some(k) => hpkekem.auth_encap(kem, pk_r, k, ikm_e)
+
+// The shared secret for a recipient: `Decap`, or `AuthDecap` when it
+// knows the sender's public key.
+fn decapsulate(kem: HpkeKem, enc: Bytes, sk_r: Bytes, sender_public: ?Bytes) -> Result<Bytes, HpkeError>
+    match sender_public
+        None    => hpkekem.decap(kem, enc, sk_r)
+        Some(k) => hpkekem.auth_decap(kem, enc, sk_r, k)
+
+// `SetupBaseS`, `SetupPSKS`, `SetupAuthS` and `SetupAuthPSKS` of RFC 9180
+// section 5.1.1, as one function: the sender's side of context creation.
+//
+// `pk_r` is the recipient's serialized public key and `info` is
+// application data both sides must hold identically.  `psk` selects the
+// psk modes, `sender_key` (the sender's private key) the auth modes, and
+// `ikm_e` is the fresh random input keying material of the ephemeral
+// key.  The context's `enc` is what travels to the recipient.
+//
+// Refuses what `hpkekem.encap` refuses, `HpkePskTooShort` for a
+// pre-shared key under 32 bytes and `HpkePskIdEmpty` for an empty
+// identifier.
+//
+// ```novo
+// use std.bytes
+// use hpke
+// use hpkekem
+// use hpkesuite
+//
+// fn main() [io]
+//     let suite = HpkeSuite { kem: HpkeDhkemX25519, kdf: HpkeHkdfSha256, aead: HpkeChaCha20Poly1305 }
+//     match hpkekem.derive_key_pair(HpkeDhkemX25519, bytes.zeros(32))
+//         Err(_)   => println("refused")
+//         Ok(pair) =>
+//             match hpke.setup_sender(suite, pair.public, bytes.from_str("app"), None, None, bytes.zeros(32))
+//                 Ok(s)  => println("${bytes.len(s.enc)}")   // 32
+//                 Err(_) => println("refused")
+// ```
+pub fn setup_sender(suite: HpkeSuite, pk_r: Bytes, info: Bytes, psk: ?HpkePsk,
+                    sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeSender, HpkeError> []
+    let p = psk_inputs(psk)!
+    let e = encapsulate(suite.kem, pk_r, sender_key, ikm_e)!
+    let sched = key_schedule(suite, mode_of(psk, sender_key), e.shared_secret, info, p)
+    Ok(HpkeSender { enc: e.enc, schedule: sched, seq: 0 })
+
+// `SetupBaseR`, `SetupPSKR`, `SetupAuthR` and `SetupAuthPSKR` of RFC 9180
+// section 5.1.1, as one function: the recipient's side of context
+// creation.
+//
+// `enc` is what the sender sent and `sk_r` the recipient's private key.
+// `psk` and `sender_public` must be present exactly when the sender
+// used them; a context built with a different mode derives different
+// keys, and its first `open` fails.
+//
+// Refuses `HpkeBadSecretKey` and `HpkeBadPublicKey` for keys that are
+// not keys of the suite's KEM, and the psk refusals of `setup_sender`.
+pub fn setup_recipient(suite: HpkeSuite, enc: Bytes, sk_r: Bytes, info: Bytes, psk: ?HpkePsk,
+                       sender_public: ?Bytes) -> Result<HpkeRecipient, HpkeError> []
+    let p = psk_inputs(psk)!
+    let shared = decapsulate(suite.kem, enc, sk_r, sender_public)!
+    let sched = key_schedule(suite, mode_of(psk, sender_public), shared, info, p)
+    Ok(HpkeRecipient { schedule: sched, seq: 0 })
+
+// `ComputeNonce(seq)`: the base nonce exclusive-or the sequence number
+// as a big-endian integer of the nonce's width.
+fn compute_nonce(base: Bytes, seq: Int) -> Bytes
+    let n = bytes.len(base)
+    var mask = bytes.zeros(n)
+    bytes.set_u64_be(mask, n - 8, seq)
+    var out = bytes.zeros(n)
+    for i in 0..n
+        bytes.set_u8(out, i, (bytes.byte_at(base, i) ?? 0) ^ (bytes.byte_at(mask, i) ?? 0))
+    out
+
+// Whether `seq` is a sequence number a context may still use.
+fn within_limit(seq: Int) -> Bool
+    seq < HPKE_SEQUENCE_LIMIT
+
+// `ContextS.Seal(aad, pt)`: encrypt one message and advance the context.
+//
+// `aad` is authenticated and not encrypted; the recipient must pass the
+// same bytes to `open`.  The answer is the ciphertext followed by the
+// tag.  Messages must be opened in the order they were sealed, or the
+// recipient must move its context with `recipient_at`.
+//
+// Refuses `HpkeExportOnlyContext` under `HpkeExportOnly` and
+// `HpkeMessageLimit` once the sequence number reaches
+// `HPKE_SEQUENCE_LIMIT`.  A refusal leaves the context where it was.
+//
+// ```novo
+// use std.bytes
+// use hpke
+// use hpkekem
+// use hpkesuite
+//
+// fn main() [io]
+//     let suite = HpkeSuite { kem: HpkeDhkemX25519, kdf: HpkeHkdfSha256, aead: HpkeChaCha20Poly1305 }
+//     match hpkekem.derive_key_pair(HpkeDhkemX25519, bytes.zeros(32))
+//         Err(_)   => println("refused")
+//         Ok(pair) =>
+//             match hpke.setup_sender(suite, pair.public, bytes.zeros(0), None, None, bytes.zeros(32))
+//                 Err(_) => println("refused")
+//                 Ok(s)  =>
+//                     var ctx = s
+//                     match hpke.seal(var ctx, bytes.zeros(0), bytes.from_str("hello"))
+//                         Ok(ct) => println("${bytes.len(ct)}")   // 21
+//                         Err(_) => println("refused")
+// ```
+pub fn seal(var s: HpkeSender, aad: Bytes, plaintext: Bytes) -> Result<Bytes, HpkeError> []
+    if s.schedule.suite.aead == HpkeExportOnly
+        Err(HpkeExportOnlyContext)
+    else if not within_limit(s.seq)
+        Err(HpkeMessageLimit)
+    else
+        let nonce = compute_nonce(s.schedule.base_nonce, s.seq)
+        let ct = hpkeaead.seal(s.schedule.suite.aead, s.schedule.key, nonce, aad, plaintext)!
+        s.seq = s.seq + 1
+        Ok(ct)
+
+// `ContextR.Open(aad, ct)`: decrypt one message and advance the context.
+//
+// Refuses `HpkeOpenFailed` when the message does not authenticate,
+// including a wrong `aad`, a message out of order and a context set up
+// for a different mode; `HpkeExportOnlyContext` under `HpkeExportOnly`;
+// and `HpkeMessageLimit` at the ceiling.  A refusal leaves the context
+// where it was, so a forged message does not desynchronise the stream.
+pub fn open(var r: HpkeRecipient, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, HpkeError> []
+    if r.schedule.suite.aead == HpkeExportOnly
+        Err(HpkeExportOnlyContext)
+    else if not within_limit(r.seq)
+        Err(HpkeMessageLimit)
+    else
+        let nonce = compute_nonce(r.schedule.base_nonce, r.seq)
+        let pt = hpkeaead.open(r.schedule.suite.aead, r.schedule.key, nonce, aad, ciphertext)!
+        r.seq = r.seq + 1
+        Ok(pt)
+
+// The sequence number a sender's next message will use.
+pub fn sender_seq(s: HpkeSender) -> Int []
+    s.seq
+
+// The sequence number a recipient's next message is expected at.
+pub fn recipient_seq(r: HpkeRecipient) -> Int []
+    r.seq
+
+// A sender context moved forward to sequence number `seq`.
+//
+// For a transport that may lose or reorder datagrams, where the two
+// sides keep their sequence numbers by other means.  Skipping numbers is
+// safe, since a nonce is never reused by going forward; going back would
+// reuse one, and is `HpkeSequenceBackwards`.  A `seq` at or past
+// `HPKE_SEQUENCE_LIMIT` is `HpkeMessageLimit`.
+pub fn sender_at(s: HpkeSender, seq: Int) -> Result<HpkeSender, HpkeError> []
+    if seq < s.seq
+        Err(HpkeSequenceBackwards(s.seq, seq))
+    else if seq > HPKE_SEQUENCE_LIMIT
+        Err(HpkeMessageLimit)
+    else
+        Ok(HpkeSender { enc: s.enc, schedule: s.schedule, seq: seq })
+
+// A recipient context moved to sequence number `seq`.
+//
+// The recipient's side of `sender_at`.  A recipient is moved to the
+// sequence number a message was sealed at before it opens that message.
+// Unlike the sender it may be moved to a number it has passed, since
+// opening never produces a nonce: the freedom is the datagram receiver's
+// to take or not, and a stream receiver that wants replay protection
+// does not call it.
+pub fn recipient_at(r: HpkeRecipient, seq: Int) -> Result<HpkeRecipient, HpkeError> []
+    if seq < 0 or seq > HPKE_SEQUENCE_LIMIT
+        Err(HpkeMessageLimit)
+    else
+        Ok(HpkeRecipient { schedule: r.schedule, seq: seq })
+
+// `Context.Export(exporter_context, L)`: a secret of `len` bytes derived
+// from the exporter secret and `exporter_context`.
+//
+// Exports with different contexts are independent, and none reveals the
+// key or the nonces.  `len` is `1 ..= 255 * Nh`; anything else is
+// `HpkeExportLength`.
+fn export_secret(sched: HpkeSchedule, exporter_context: Bytes, len: Int) -> Result<Bytes, HpkeError>
+    let most = 255 * hpkesuite.hash_len(sched.suite.kdf)
+    if len < 1 or len > most
+        Err(HpkeExportLength(len, most))
+    else
+        let h = hpkesuite.hkdf_hash(sched.suite.kdf)
+        Ok(hpkekdf.labeled_expand(h, hpkesuite.suite_id(sched.suite), sched.exporter_secret, "sec",
+                                  exporter_context, len))
+
+// A sender context's export.
+//
+// ```novo
+// use std.bytes
+// use hpke
+// use hpkekem
+// use hpkesuite
+//
+// fn main() [io]
+//     let suite = HpkeSuite { kem: HpkeDhkemX25519, kdf: HpkeHkdfSha256, aead: HpkeExportOnly }
+//     match hpkekem.derive_key_pair(HpkeDhkemX25519, bytes.zeros(32))
+//         Err(_)   => println("refused")
+//         Ok(pair) =>
+//             match hpke.setup_sender(suite, pair.public, bytes.zeros(0), None, None, bytes.zeros(32))
+//                 Err(_) => println("refused")
+//                 Ok(s)  =>
+//                     match hpke.export_sender(s, bytes.from_str("tls exporter"), 16)
+//                         Ok(v)  => println("${bytes.len(v)}")   // 16
+//                         Err(_) => println("refused")
+// ```
+pub fn export_sender(s: HpkeSender, exporter_context: Bytes, len: Int) -> Result<Bytes, HpkeError> []
+    export_secret(s.schedule, exporter_context, len)
+
+// A recipient context's export; the same bytes as the sender's under the
+// same `exporter_context` and `len`.
+pub fn export_recipient(r: HpkeRecipient, exporter_context: Bytes, len: Int) -> Result<Bytes, HpkeError> []
+    export_secret(r.schedule, exporter_context, len)
+
+// `SealBase`, `SealPSK`, `SealAuth` and `SealAuthPSK`: encrypt one
+// message to `pk_r` in one call.
+//
+// A context is made, one message is sealed at sequence number 0 and the
+// context is dropped.  The answer holds the encapsulated key and the
+// ciphertext, which travel together.
+pub fn seal_to(suite: HpkeSuite, pk_r: Bytes, info: Bytes, aad: Bytes, plaintext: Bytes, psk: ?HpkePsk,
+               sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeSealed, HpkeError> []
+    var ctx = setup_sender(suite, pk_r, info, psk, sender_key, ikm_e)!
+    let ct = seal(var ctx, aad, plaintext)!
+    Ok(HpkeSealed { enc: ctx.enc, ciphertext: ct })
+
+// `OpenBase`, `OpenPSK`, `OpenAuth` and `OpenAuthPSK`: decrypt the one
+// message `seal_to` produced.
+pub fn open_from(suite: HpkeSuite, enc: Bytes, sk_r: Bytes, info: Bytes, aad: Bytes, ciphertext: Bytes,
+                 psk: ?HpkePsk, sender_public: ?Bytes) -> Result<Bytes, HpkeError> []
+    var ctx = setup_recipient(suite, enc, sk_r, info, psk, sender_public)!
+    open(var ctx, aad, ciphertext)
+
+// `SendExport<MODE>`: an encapsulated key and a secret exported from the
+// context it creates, in one call.
+pub fn send_export(suite: HpkeSuite, pk_r: Bytes, info: Bytes, exporter_context: Bytes, len: Int,
+                   psk: ?HpkePsk, sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeExported, HpkeError> []
+    let ctx = setup_sender(suite, pk_r, info, psk, sender_key, ikm_e)!
+    let v = export_sender(ctx, exporter_context, len)!
+    Ok(HpkeExported { enc: ctx.enc, value: v })
+
+// `ReceiveExport<MODE>`: the secret `send_export` produced, from its
+// encapsulated key.
+pub fn receive_export(suite: HpkeSuite, enc: Bytes, sk_r: Bytes, info: Bytes, exporter_context: Bytes,
+                      len: Int, psk: ?HpkePsk, sender_public: ?Bytes) -> Result<Bytes, HpkeError> []
+    let ctx = setup_recipient(suite, enc, sk_r, info, psk, sender_public)!
+    export_recipient(ctx, exporter_context, len)

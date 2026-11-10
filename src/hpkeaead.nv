@@ -21,7 +21,8 @@ use hpkesuite
 // The answer is the ciphertext and then the tag, `Nt` bytes longer than
 // the plaintext.  Refuses `HpkeExportOnlyContext` for the export-only
 // AEAD, which has no key.
-pub fn seal(aead: HpkeAead, key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, HpkeError> []
+pub fn seal(aead: HpkeAead, key: Bytes, nonce: Bytes, aad: Bytes,
+            plaintext: Bytes) -> Result<Bytes, HpkeError> []
     match aead
         HpkeExportOnly       => Err(HpkeExportOnlyContext)
         HpkeChaCha20Poly1305 => Ok(chacha_seal(key, nonce, aad, plaintext))
@@ -33,7 +34,8 @@ pub fn seal(aead: HpkeAead, key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Byt
 // Refuses `HpkeOpenFailed` when the tag does not match or when `sealed`
 // is shorter than a tag, and `HpkeExportOnlyContext` for the export-only
 // AEAD.  Nothing of the plaintext is produced on a refusal.
-pub fn open(aead: HpkeAead, key: Bytes, nonce: Bytes, aad: Bytes, sealed: Bytes) -> Result<Bytes, HpkeError> []
+pub fn open(aead: HpkeAead, key: Bytes, nonce: Bytes, aad: Bytes,
+            sealed: Bytes) -> Result<Bytes, HpkeError> []
     match aead
         HpkeExportOnly       => Err(HpkeExportOnlyContext)
         HpkeChaCha20Poly1305 => chacha_open(key, nonce, aad, sealed)

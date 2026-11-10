@@ -36,7 +36,7 @@ fn some_of(s: Str) -> ?Bytes
 // The key pairs RFC 9180 derives from the three `ikm` values.
 fn check_keys(suite: HpkeSuite, ikm: Str, sk: Str, pk: Str)
     match hpkekem.derive_key_pair(suite.kem, h(ikm))
-        Err(_) => test.fail("DeriveKeyPair refused the vector")
+        Err(_)   => test.fail("DeriveKeyPair refused the vector")
         Ok(pair) =>
             test.assert_eq_str(hex(pair.secret), sk)
             test.assert_eq_str(hex(pair.public), pk)
@@ -50,24 +50,24 @@ fn check_seal(s: HpkeSender, r: HpkeRecipient, seq: Int, pt: Str, aad: Str, ct: 
         Ok(s2) =>
             var send = s2
             match hpke.seal(var send, h(aad), h(pt))
-                Err(_) => test.fail("seal refused")
+                Err(_)  => test.fail("seal refused")
                 Ok(got) => test.assert_eq_str(hex(got), ct)
     match hpke.recipient_at(r, seq)
         Err(_) => test.fail("recipient_at refused")
         Ok(r2) =>
             var recv = r2
             match hpke.open(var recv, h(aad), h(ct))
-                Err(_) => test.fail("open refused")
+                Err(_)  => test.fail("open refused")
                 Ok(got) => test.assert_eq_str(hex(got), pt)
 
 // One export of the vector, from both ends.
 fn check_export(s: HpkeSender, r: HpkeRecipient, ctx: Str, len: Int, value: Str)
     test.case("export ${ctx} ${len}")
     match hpke.export_sender(s, h(ctx), len)
-        Err(_) => test.fail("export_sender refused")
+        Err(_)  => test.fail("export_sender refused")
         Ok(got) => test.assert_eq_str(hex(got), value)
     match hpke.export_recipient(r, h(ctx), len)
-        Err(_) => test.fail("export_recipient refused")
+        Err(_)  => test.fail("export_recipient refused")
         Ok(got) => test.assert_eq_str(hex(got), value)
 
 // The setup of one vector, up to the contexts, checked against the
@@ -75,7 +75,8 @@ fn check_export(s: HpkeSender, r: HpkeRecipient, ctx: Str, len: Int, value: Str)
 // sender authentication and `psk` is empty in a mode without a psk.
 fn check_setup(suite: HpkeSuite, info: Str, ikm_e: Str, sk_e: Str, pk_e: Str, ikm_r: Str, sk_r: Str,
                pk_r: Str, ikm_s: Str, sk_s: Str, pk_s: Str, psk: Str, psk_id: Str, enc: Str,
-               shared: Str, key: Str, base_nonce: Str, exporter_secret: Str) -> ?(HpkeSender, HpkeRecipient)
+               shared: Str, key: Str, base_nonce: Str,
+               exporter_secret: Str) -> ?(HpkeSender, HpkeRecipient)
     test.case("the three key pairs")
     check_keys(suite, ikm_e, sk_e, pk_e)
     check_keys(suite, ikm_r, sk_r, pk_r)
@@ -85,7 +86,7 @@ fn check_setup(suite: HpkeSuite, info: Str, ikm_e: Str, sk_e: Str, pk_e: Str, ik
     if ikm_s == ""
         match hpkekem.encap(suite.kem, h(pk_r), h(ikm_e))
             Err(_) => test.fail("Encap refused")
-            Ok(e) =>
+            Ok(e)  =>
                 test.assert_eq_str(hex(e.enc), enc)
                 test.assert_eq_str(hex(e.shared_secret), shared)
         match hpkekem.decap(suite.kem, h(enc), h(sk_r))
@@ -94,7 +95,7 @@ fn check_setup(suite: HpkeSuite, info: Str, ikm_e: Str, sk_e: Str, pk_e: Str, ik
     else
         match hpkekem.auth_encap(suite.kem, h(pk_r), h(sk_s), h(ikm_e))
             Err(_) => test.fail("AuthEncap refused")
-            Ok(e) =>
+            Ok(e)  =>
                 test.assert_eq_str(hex(e.enc), enc)
                 test.assert_eq_str(hex(e.shared_secret), shared)
         match hpkekem.auth_decap(suite.kem, h(enc), h(sk_r), h(pk_s))
@@ -103,14 +104,14 @@ fn check_setup(suite: HpkeSuite, info: Str, ikm_e: Str, sk_e: Str, pk_e: Str, ik
     test.case("the context: key, base_nonce, exporter_secret")
     match hpke.setup_sender(suite, h(pk_r), h(info), psk_of(psk, psk_id), some_of(sk_s), h(ikm_e))
         Err(_) => test.fail("setup_sender refused")
-        Ok(s) =>
+        Ok(s)  =>
             test.assert_eq_str(hex(s.enc), enc)
             test.assert_eq_str(hex(s.schedule.key), key)
             test.assert_eq_str(hex(s.schedule.base_nonce), base_nonce)
             test.assert_eq_str(hex(s.schedule.exporter_secret), exporter_secret)
             match hpke.setup_recipient(suite, h(enc), h(sk_r), h(info), psk_of(psk, psk_id), some_of(pk_s))
                 Err(_) => test.fail("setup_recipient refused")
-                Ok(r) =>
+                Ok(r)  =>
                     test.assert_eq_str(hex(r.schedule.key), key)
                     test.assert_eq_str(hex(r.schedule.base_nonce), base_nonce)
                     test.assert_eq_str(hex(r.schedule.exporter_secret), exporter_secret)
@@ -123,71 +124,275 @@ fn suite() -> HpkeSuite
 @test
 fn test_a4_base() [io]
     test.case("A.4 mode 0 (base)")
-    match check_setup(suite(), "4f6465206f6e2061204772656369616e2055726e", "4ab11a9dd78c39668f7038f921ffc0993b368171d3ddde8031501ee1e08c4c9a", "2292bf14bb6e15b8c81a0f45b7a6e93e32d830e48cca702e0affcfb4d07e1b5c", "0493ed86735bdfb978cc055c98b45695ad7ce61ce748f4dd63c525a3b8d53a15565c6897888070070c1579db1f86aaa56deb8297e64db7e8924e72866f9a472580", "ea9ff7cc5b2705b188841c7ace169290ff312a9cb31467784ca92d7a2e6e1be8", "3ac8530ad1b01885960fab38cf3cdc4f7aef121eaa239f222623614b4079fb38", "04085aa5b665dc3826f9650ccbcc471be268c8ada866422f739e2d531d4a8818a9466bc6b449357096232919ec4fe9070ccbac4aac30f4a1a53efcf7af90610edd", "", "", "", "", "", "0493ed86735bdfb978cc055c98b45695ad7ce61ce748f4dd63c525a3b8d53a15565c6897888070070c1579db1f86aaa56deb8297e64db7e8924e72866f9a472580", "02f584736390fc93f5b4ad039826a3fa08e9911bd1215a3db8e8791ba533cafd", "090ca96e5f8aa02b69fac360da50ddf9", "9c995e621bf9a20c5ca45546", "4a7abb2ac43e6553f129b2c5750a7e82d149a76ed56dc342d7bca61e26d494f4855dff0d0165f27ce57756f7f16baca006539bb8e4518987ba610480ac03efa8")
-        None => test.fail("the setup did not produce contexts")
+    match check_setup(suite(),
+        "4f6465206f6e2061204772656369616e2055726e",
+        "4ab11a9dd78c39668f7038f921ffc0993b368171d3ddde8031501ee1e08c4c9a",
+        "2292bf14bb6e15b8c81a0f45b7a6e93e32d830e48cca702e0affcfb4d07e1b5c",
+        "0493ed86735bdfb978cc055c98b45695ad7ce61ce748f4dd63c525a3b8d53a15565c6897888070070c1579db1f86aaa56deb8297e64db7e8924e72866f9a472580",
+        "ea9ff7cc5b2705b188841c7ace169290ff312a9cb31467784ca92d7a2e6e1be8",
+        "3ac8530ad1b01885960fab38cf3cdc4f7aef121eaa239f222623614b4079fb38",
+        "04085aa5b665dc3826f9650ccbcc471be268c8ada866422f739e2d531d4a8818a9466bc6b449357096232919ec4fe9070ccbac4aac30f4a1a53efcf7af90610edd",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "0493ed86735bdfb978cc055c98b45695ad7ce61ce748f4dd63c525a3b8d53a15565c6897888070070c1579db1f86aaa56deb8297e64db7e8924e72866f9a472580",
+        "02f584736390fc93f5b4ad039826a3fa08e9911bd1215a3db8e8791ba533cafd",
+        "090ca96e5f8aa02b69fac360da50ddf9",
+        "9c995e621bf9a20c5ca45546",
+        "4a7abb2ac43e6553f129b2c5750a7e82d149a76ed56dc342d7bca61e26d494f4855dff0d0165f27ce57756f7f16baca006539bb8e4518987ba610480ac03efa8")
+        None       => test.fail("the setup did not produce contexts")
         Some(pair) =>
             let s = pair.0
             let r = pair.1
-            check_seal(s, r, 0, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d30", "d3cf4984931484a080f74c1bb2a6782700dc1fef9abe8442e44a6f09044c88907200b332003543754eb51917ba")
-            check_seal(s, r, 1, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d31", "d14414555a47269dfead9fbf26abb303365e40709a4ed16eaefe1f2070f1ddeb1bdd94d9e41186f124e0acc62d")
-            check_seal(s, r, 2, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d32", "9bba136cade5c4069707ba91a61932e2cbedda2d9c7bdc33515aa01dd0e0f7e9d3579bf4016dec37da4aafa800")
-            check_seal(s, r, 4, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d34", "a531c0655342be013bf32112951f8df1da643602f1866749519f5dcb09cc68432579de305a77e6864e862a7600")
-            check_seal(s, r, 255, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d323535", "be5da649469efbad0fb950366a82a73fefeda5f652ec7d3731fac6c4ffa21a7004d2ab8a04e13621bd3629547d")
-            check_seal(s, r, 256, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d323536", "62092672f5328a0dde095e57435edf7457ace60b26ee44c9291110ec135cb0e14b85594e4fea11247d937deb62")
+            check_seal(s,
+                r,
+                0,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d30",
+                "d3cf4984931484a080f74c1bb2a6782700dc1fef9abe8442e44a6f09044c88907200b332003543754eb51917ba")
+            check_seal(s,
+                r,
+                1,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d31",
+                "d14414555a47269dfead9fbf26abb303365e40709a4ed16eaefe1f2070f1ddeb1bdd94d9e41186f124e0acc62d")
+            check_seal(s,
+                r,
+                2,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d32",
+                "9bba136cade5c4069707ba91a61932e2cbedda2d9c7bdc33515aa01dd0e0f7e9d3579bf4016dec37da4aafa800")
+            check_seal(s,
+                r,
+                4,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d34",
+                "a531c0655342be013bf32112951f8df1da643602f1866749519f5dcb09cc68432579de305a77e6864e862a7600")
+            check_seal(s,
+                r,
+                255,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d323535",
+                "be5da649469efbad0fb950366a82a73fefeda5f652ec7d3731fac6c4ffa21a7004d2ab8a04e13621bd3629547d")
+            check_seal(s,
+                r,
+                256,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d323536",
+                "62092672f5328a0dde095e57435edf7457ace60b26ee44c9291110ec135cb0e14b85594e4fea11247d937deb62")
             check_export(s, r, "", 32, "a32186b8946f61aeead1c093fe614945f85833b165b28c46bf271abf16b57208")
             check_export(s, r, "00", 32, "84998b304a0ea2f11809398755f0abd5f9d2c141d1822def79dd15c194803c2a")
-            check_export(s, r, "54657374436f6e74657874", 32, "93fb9411430b2cfa2cf0bed448c46922a5be9beff20e2e621df7e4655852edbc")
+            check_export(s,
+                r,
+                "54657374436f6e74657874",
+                32,
+                "93fb9411430b2cfa2cf0bed448c46922a5be9beff20e2e621df7e4655852edbc")
 
 @test
 fn test_a4_psk() [io]
     test.case("A.4 mode 1 (psk)")
-    match check_setup(suite(), "4f6465206f6e2061204772656369616e2055726e", "c11d883d6587f911d2ddbc2a0859d5b42fb13bf2c8e89ef408a25564893856f5", "a5901ff7d6931959c2755382ea40a4869b1dec3694ed3b009dda2d77dd488f18", "04a307934180ad5287f95525fe5bc6244285d7273c15e061f0f2efb211c35057f3079f6e0abae200992610b25f48b63aacfcb669106ddee8aa023feed301901371", "75bfc2a3a3541170a54c0b06444e358d0ee2b4fb78a401fd399a47a33723b700", "bc6f0b5e22429e5ff47d5969003f3cae0f4fec50e23602e880038364f33b8522", "043f5266fba0742db649e1043102b8a5afd114465156719cea90373229aabdd84d7f45dabfc1f55664b888a7e86d594853a6cccdc9b189b57839cbbe3b90b55873", "", "", "", "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82", "456e6e796e20447572696e206172616e204d6f726961", "04a307934180ad5287f95525fe5bc6244285d7273c15e061f0f2efb211c35057f3079f6e0abae200992610b25f48b63aacfcb669106ddee8aa023feed301901371", "2912aacc6eaebd71ff715ea50f6ef3a6637856b2a4c58ea61e0c3fc159e3bc16", "0b910ba8d9cfa17e5f50c211cb32839a", "0c29e714eb52de5b7415a1b7", "50c0a182b6f94b4c0bd955c4aa20df01f282cc12c43065a0812fe4d4352790171ed2b2c4756ad7f5a730ba336c8f1edd0089d8331192058c385bae39c7cc8b57")
-        None => test.fail("the setup did not produce contexts")
+    match check_setup(suite(),
+        "4f6465206f6e2061204772656369616e2055726e",
+        "c11d883d6587f911d2ddbc2a0859d5b42fb13bf2c8e89ef408a25564893856f5",
+        "a5901ff7d6931959c2755382ea40a4869b1dec3694ed3b009dda2d77dd488f18",
+        "04a307934180ad5287f95525fe5bc6244285d7273c15e061f0f2efb211c35057f3079f6e0abae200992610b25f48b63aacfcb669106ddee8aa023feed301901371",
+        "75bfc2a3a3541170a54c0b06444e358d0ee2b4fb78a401fd399a47a33723b700",
+        "bc6f0b5e22429e5ff47d5969003f3cae0f4fec50e23602e880038364f33b8522",
+        "043f5266fba0742db649e1043102b8a5afd114465156719cea90373229aabdd84d7f45dabfc1f55664b888a7e86d594853a6cccdc9b189b57839cbbe3b90b55873",
+        "",
+        "",
+        "",
+        "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82",
+        "456e6e796e20447572696e206172616e204d6f726961",
+        "04a307934180ad5287f95525fe5bc6244285d7273c15e061f0f2efb211c35057f3079f6e0abae200992610b25f48b63aacfcb669106ddee8aa023feed301901371",
+        "2912aacc6eaebd71ff715ea50f6ef3a6637856b2a4c58ea61e0c3fc159e3bc16",
+        "0b910ba8d9cfa17e5f50c211cb32839a",
+        "0c29e714eb52de5b7415a1b7",
+        "50c0a182b6f94b4c0bd955c4aa20df01f282cc12c43065a0812fe4d4352790171ed2b2c4756ad7f5a730ba336c8f1edd0089d8331192058c385bae39c7cc8b57")
+        None       => test.fail("the setup did not produce contexts")
         Some(pair) =>
             let s = pair.0
             let r = pair.1
-            check_seal(s, r, 0, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d30", "57624b6e320d4aba0afd11f548780772932f502e2ba2a8068676b2a0d3b5129a45b9faa88de39e8306da41d4cc")
-            check_seal(s, r, 1, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d31", "159d6b4c24bacaf2f5049b7863536d8f3ffede76302dace42080820fa51925d4e1c72a64f87b14291a3057e00a")
-            check_seal(s, r, 2, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d32", "bd24140859c99bf0055075e9c460032581dd1726d52cf980d308e9b20083ca62e700b17892bcf7fa82bac751d0")
-            check_seal(s, r, 4, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d34", "93ddd55f82e9aaaa3cfc06840575f09d80160b20538125c2549932977d1238dde8126a4a91118faf8632f62cb8")
-            check_seal(s, r, 255, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d323535", "377a98a3c34bf716581b05a6b3fdc257f245856384d5f2241c8840571c52f5c85c21138a4a81655edab8fe227d")
-            check_seal(s, r, 256, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d323536", "cc161f5a179831d456d119d2f2c19a6817289c75d1c61cd37ac8a450acd9efba02e0ac00d128c17855931ff69a")
+            check_seal(s,
+                r,
+                0,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d30",
+                "57624b6e320d4aba0afd11f548780772932f502e2ba2a8068676b2a0d3b5129a45b9faa88de39e8306da41d4cc")
+            check_seal(s,
+                r,
+                1,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d31",
+                "159d6b4c24bacaf2f5049b7863536d8f3ffede76302dace42080820fa51925d4e1c72a64f87b14291a3057e00a")
+            check_seal(s,
+                r,
+                2,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d32",
+                "bd24140859c99bf0055075e9c460032581dd1726d52cf980d308e9b20083ca62e700b17892bcf7fa82bac751d0")
+            check_seal(s,
+                r,
+                4,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d34",
+                "93ddd55f82e9aaaa3cfc06840575f09d80160b20538125c2549932977d1238dde8126a4a91118faf8632f62cb8")
+            check_seal(s,
+                r,
+                255,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d323535",
+                "377a98a3c34bf716581b05a6b3fdc257f245856384d5f2241c8840571c52f5c85c21138a4a81655edab8fe227d")
+            check_seal(s,
+                r,
+                256,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d323536",
+                "cc161f5a179831d456d119d2f2c19a6817289c75d1c61cd37ac8a450acd9efba02e0ac00d128c17855931ff69a")
             check_export(s, r, "", 32, "8158bea21a6700d37022bb7802866edca30ebf2078273757b656ef7fc2e428cf")
             check_export(s, r, "00", 32, "6a348ba6e0e72bb3ef22479214a139ef8dac57be34509a61087a12565473da8d")
-            check_export(s, r, "54657374436f6e74657874", 32, "2f6d4f7a18ec48de1ef4469f596aada4afdf6d79b037ed3c07e0118f8723bffc")
+            check_export(s,
+                r,
+                "54657374436f6e74657874",
+                32,
+                "2f6d4f7a18ec48de1ef4469f596aada4afdf6d79b037ed3c07e0118f8723bffc")
 
 @test
 fn test_a4_auth() [io]
     test.case("A.4 mode 2 (auth)")
-    match check_setup(suite(), "4f6465206f6e2061204772656369616e2055726e", "6bb031aa9197562da0b44e737db2b9e61f6c3ea1138c37de28fc37ac29bc7350", "93cddd5288e7ef4884c8fe321d075df01501b993ff49ffab8184116f39b3c655", "04fec59fa9f76f5d0f6c1660bb179cb314ed97953c53a60ab38f8e6ace60fd59178084d0dd66e0f79172992d4ddb2e91172ce24949bcebfff158dcc417f2c6e9c6", "649a3f92edbb7a2516a0ade0b7dccc58a37240c4ba06f9726a952227b4adf6ff", "1ea4484be482bf25fdb2ed39e6a02ed9156b3e57dfb18dff82e4a048de990236", "04378bad519aab406e04d0e5608bcca809c02d6afd2272d4dd03e9357bd0eee8adf84c8deba3155c9cf9506d1d4c8bfefe3cf033a75716cc3cc07295100ec96276", "4d79b8691aab55a7265e8490a04bb3860ed64dece90953ad0dc43a6ea59b4bf2", "02b266d66919f7b08f42ae0e7d97af4ca98b2dae3043bb7e0740ccadc1957579", "0404d3c1f9fca22eb4a6d326125f0814c35593b1da8ea0d11a640730b215a259b9b98a34ad17e21617d19fe1d4fa39a4828bfdb306b729ec51c543caca3b2d9529", "", "", "04fec59fa9f76f5d0f6c1660bb179cb314ed97953c53a60ab38f8e6ace60fd59178084d0dd66e0f79172992d4ddb2e91172ce24949bcebfff158dcc417f2c6e9c6", "1ed49f6d7ada333d171cd63861a1cb700a1ec4236755a9cd5f9f8f67a2f8e7b3", "9d4b1c83129f3de6db95faf3d539dcf1", "ea4fd7a485ee5f1f4b62c1b7", "ca2410672369aae1afd6c2639f4fe34ca36d35410c090608d2924f60def17f910d7928575434d7f991b1f19d3e8358b8278ff59ced0d5eed4774cec72e12766e")
-        None => test.fail("the setup did not produce contexts")
+    match check_setup(suite(),
+        "4f6465206f6e2061204772656369616e2055726e",
+        "6bb031aa9197562da0b44e737db2b9e61f6c3ea1138c37de28fc37ac29bc7350",
+        "93cddd5288e7ef4884c8fe321d075df01501b993ff49ffab8184116f39b3c655",
+        "04fec59fa9f76f5d0f6c1660bb179cb314ed97953c53a60ab38f8e6ace60fd59178084d0dd66e0f79172992d4ddb2e91172ce24949bcebfff158dcc417f2c6e9c6",
+        "649a3f92edbb7a2516a0ade0b7dccc58a37240c4ba06f9726a952227b4adf6ff",
+        "1ea4484be482bf25fdb2ed39e6a02ed9156b3e57dfb18dff82e4a048de990236",
+        "04378bad519aab406e04d0e5608bcca809c02d6afd2272d4dd03e9357bd0eee8adf84c8deba3155c9cf9506d1d4c8bfefe3cf033a75716cc3cc07295100ec96276",
+        "4d79b8691aab55a7265e8490a04bb3860ed64dece90953ad0dc43a6ea59b4bf2",
+        "02b266d66919f7b08f42ae0e7d97af4ca98b2dae3043bb7e0740ccadc1957579",
+        "0404d3c1f9fca22eb4a6d326125f0814c35593b1da8ea0d11a640730b215a259b9b98a34ad17e21617d19fe1d4fa39a4828bfdb306b729ec51c543caca3b2d9529",
+        "",
+        "",
+        "04fec59fa9f76f5d0f6c1660bb179cb314ed97953c53a60ab38f8e6ace60fd59178084d0dd66e0f79172992d4ddb2e91172ce24949bcebfff158dcc417f2c6e9c6",
+        "1ed49f6d7ada333d171cd63861a1cb700a1ec4236755a9cd5f9f8f67a2f8e7b3",
+        "9d4b1c83129f3de6db95faf3d539dcf1",
+        "ea4fd7a485ee5f1f4b62c1b7",
+        "ca2410672369aae1afd6c2639f4fe34ca36d35410c090608d2924f60def17f910d7928575434d7f991b1f19d3e8358b8278ff59ced0d5eed4774cec72e12766e")
+        None       => test.fail("the setup did not produce contexts")
         Some(pair) =>
             let s = pair.0
             let r = pair.1
-            check_seal(s, r, 0, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d30", "2480179d880b5f458154b8bfe3c7e8732332de84aabf06fc440f6b31f169e154157fa9eb44f2fa4d7b38a9236e")
-            check_seal(s, r, 1, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d31", "10cd81e3a816d29942b602a92884348171a31cbd0f042c3057c65cd93c540943a5b05115bd520c09281061935b")
-            check_seal(s, r, 2, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d32", "920743a88d8cf6a09e1a3098e8be8edd09db136e9d543f215924043af8c7410f68ce6aa64fd2b1a176e7f6b3fd")
-            check_seal(s, r, 4, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d34", "6b11380fcc708fc8589effb5b5e0394cbd441fa5e240b5500522150ca8265d65ff55479405af936e2349119dcd")
-            check_seal(s, r, 255, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d323535", "d084eca50e7554bb97ba34c4482dfe32c9a2b7f3ab009c2d1b68ecbf97bee2d28cd94b6c829b96361f2701772d")
-            check_seal(s, r, 256, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d323536", "247da592cc4ce834a94de2c79f5730ee49342470a021e4a4bc2bb77c53b17413e94d94f57b4fdaedcf97cfe7b1")
+            check_seal(s,
+                r,
+                0,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d30",
+                "2480179d880b5f458154b8bfe3c7e8732332de84aabf06fc440f6b31f169e154157fa9eb44f2fa4d7b38a9236e")
+            check_seal(s,
+                r,
+                1,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d31",
+                "10cd81e3a816d29942b602a92884348171a31cbd0f042c3057c65cd93c540943a5b05115bd520c09281061935b")
+            check_seal(s,
+                r,
+                2,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d32",
+                "920743a88d8cf6a09e1a3098e8be8edd09db136e9d543f215924043af8c7410f68ce6aa64fd2b1a176e7f6b3fd")
+            check_seal(s,
+                r,
+                4,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d34",
+                "6b11380fcc708fc8589effb5b5e0394cbd441fa5e240b5500522150ca8265d65ff55479405af936e2349119dcd")
+            check_seal(s,
+                r,
+                255,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d323535",
+                "d084eca50e7554bb97ba34c4482dfe32c9a2b7f3ab009c2d1b68ecbf97bee2d28cd94b6c829b96361f2701772d")
+            check_seal(s,
+                r,
+                256,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d323536",
+                "247da592cc4ce834a94de2c79f5730ee49342470a021e4a4bc2bb77c53b17413e94d94f57b4fdaedcf97cfe7b1")
             check_export(s, r, "", 32, "f03fbc82f321a0ab4840e487cb75d07aafd8e6f68485e4f7ff72b2f55ff24ad6")
             check_export(s, r, "00", 32, "1ce0cadec0a8f060f4b5070c8f8888dcdfefc2e35819df0cd559928a11ff0891")
-            check_export(s, r, "54657374436f6e74657874", 32, "70c405c707102fd0041ea716090753be47d68d238b111d542846bd0d84ba907c")
+            check_export(s,
+                r,
+                "54657374436f6e74657874",
+                32,
+                "70c405c707102fd0041ea716090753be47d68d238b111d542846bd0d84ba907c")
 
 @test
 fn test_a4_auth_psk() [io]
     test.case("A.4 mode 3 (auth_psk)")
-    match check_setup(suite(), "4f6465206f6e2061204772656369616e2055726e", "37ae06a521cd555648c928d7af58ad2aa4a85e34b8cabd069e94ad55ab872cc8", "778f2254ae5d661d5c7fca8c4a7495a25bd13f26258e459159f3899df0de76c1", "04801740f4b1b35823f7fb2930eac2efc8c4893f34ba111c0bb976e3c7d5dc0aef5a7ef0bf4057949a140285f774f1efc53b3860936b92279a11b68395d898d138", "7466024b7e2d2366c3914d7833718f13afb9e3e45bcfbb510594d614ddd9b4e7", "00510a70fde67af487c093234fc4215c1cdec09579c4b30cc8e48cb530414d0e", "04a4ca7af2fc2cce48edbf2f1700983e927743a4e85bb5035ad562043e25d9a111cbf6f7385fac55edc5c9d2ca6ed351a5643de95c36748e11dbec98730f4d43e9", "ee27aaf99bf5cd8398e9de88ac09a82ac22cdb8d0905ab05c0f5fa12ba1709f3", "d743b20821e6326f7a26684a4beed7088b35e392114480ca9f6c325079dcf10b", "04b59a4157a9720eb749c95f842a5e3e8acdccbe834426d405509ac3191e23f2165b5bb1f07a6240dd567703ae75e13182ee0f69fc102145cdb5abf681ff126d60", "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82", "456e6e796e20447572696e206172616e204d6f726961", "04801740f4b1b35823f7fb2930eac2efc8c4893f34ba111c0bb976e3c7d5dc0aef5a7ef0bf4057949a140285f774f1efc53b3860936b92279a11b68395d898d138", "02bee8be0dda755846115db45071c0cf59c25722e015bde1c124de849c0fea52", "b68bb0e2fbf7431cedb46cc3b6f1fe9e", "76af62719d33d39a1cb6be9f", "7f72308ae68c9a2b3862e686cb547b16d33d00fe482c770c4717d8b54e9b1e547244c3602bdd86d5a788a8443befea0a7658002b23f1c96a62a64986fffc511a")
-        None => test.fail("the setup did not produce contexts")
+    match check_setup(suite(),
+        "4f6465206f6e2061204772656369616e2055726e",
+        "37ae06a521cd555648c928d7af58ad2aa4a85e34b8cabd069e94ad55ab872cc8",
+        "778f2254ae5d661d5c7fca8c4a7495a25bd13f26258e459159f3899df0de76c1",
+        "04801740f4b1b35823f7fb2930eac2efc8c4893f34ba111c0bb976e3c7d5dc0aef5a7ef0bf4057949a140285f774f1efc53b3860936b92279a11b68395d898d138",
+        "7466024b7e2d2366c3914d7833718f13afb9e3e45bcfbb510594d614ddd9b4e7",
+        "00510a70fde67af487c093234fc4215c1cdec09579c4b30cc8e48cb530414d0e",
+        "04a4ca7af2fc2cce48edbf2f1700983e927743a4e85bb5035ad562043e25d9a111cbf6f7385fac55edc5c9d2ca6ed351a5643de95c36748e11dbec98730f4d43e9",
+        "ee27aaf99bf5cd8398e9de88ac09a82ac22cdb8d0905ab05c0f5fa12ba1709f3",
+        "d743b20821e6326f7a26684a4beed7088b35e392114480ca9f6c325079dcf10b",
+        "04b59a4157a9720eb749c95f842a5e3e8acdccbe834426d405509ac3191e23f2165b5bb1f07a6240dd567703ae75e13182ee0f69fc102145cdb5abf681ff126d60",
+        "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82",
+        "456e6e796e20447572696e206172616e204d6f726961",
+        "04801740f4b1b35823f7fb2930eac2efc8c4893f34ba111c0bb976e3c7d5dc0aef5a7ef0bf4057949a140285f774f1efc53b3860936b92279a11b68395d898d138",
+        "02bee8be0dda755846115db45071c0cf59c25722e015bde1c124de849c0fea52",
+        "b68bb0e2fbf7431cedb46cc3b6f1fe9e",
+        "76af62719d33d39a1cb6be9f",
+        "7f72308ae68c9a2b3862e686cb547b16d33d00fe482c770c4717d8b54e9b1e547244c3602bdd86d5a788a8443befea0a7658002b23f1c96a62a64986fffc511a")
+        None       => test.fail("the setup did not produce contexts")
         Some(pair) =>
             let s = pair.0
             let r = pair.1
-            check_seal(s, r, 0, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d30", "840669634db51e28df54f189329c1b727fd303ae413f003020aff5e26276aaa910fc4296828cb9d862c2fd7d16")
-            check_seal(s, r, 1, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d31", "d4680a48158d9a75fd09355878d6e33997a36ee01d4a8f22032b22373b795a941b7b9c5205ff99e0ff284beef4")
-            check_seal(s, r, 2, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d32", "c45eb6597de2bac929a0f5d404ba9d2dc1ea031880930f1fd7a283f0a0cbebb35eac1a9ee0d1225f5e0f181571")
-            check_seal(s, r, 4, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d34", "4ee2482ad8d7d1e9b7e651c78b6ca26d3c5314d0711710ca62c2fd8bb8996d7d8727c157538d5493da696b61f8")
-            check_seal(s, r, 255, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d323535", "65596b731df010c76a915c6271a438056ce65696459432eeafdae7b4cadb6290dd61e68edd4e40b659d2a8cbcc")
-            check_seal(s, r, 256, "4265617574792069732074727574682c20747275746820626561757479", "436f756e742d323536", "9f659482ebc52f8303f9eac75656d807ec38ce2e50c72e3078cd13d86b30e3f890690a873277620f8a6a42d836")
+            check_seal(s,
+                r,
+                0,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d30",
+                "840669634db51e28df54f189329c1b727fd303ae413f003020aff5e26276aaa910fc4296828cb9d862c2fd7d16")
+            check_seal(s,
+                r,
+                1,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d31",
+                "d4680a48158d9a75fd09355878d6e33997a36ee01d4a8f22032b22373b795a941b7b9c5205ff99e0ff284beef4")
+            check_seal(s,
+                r,
+                2,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d32",
+                "c45eb6597de2bac929a0f5d404ba9d2dc1ea031880930f1fd7a283f0a0cbebb35eac1a9ee0d1225f5e0f181571")
+            check_seal(s,
+                r,
+                4,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d34",
+                "4ee2482ad8d7d1e9b7e651c78b6ca26d3c5314d0711710ca62c2fd8bb8996d7d8727c157538d5493da696b61f8")
+            check_seal(s,
+                r,
+                255,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d323535",
+                "65596b731df010c76a915c6271a438056ce65696459432eeafdae7b4cadb6290dd61e68edd4e40b659d2a8cbcc")
+            check_seal(s,
+                r,
+                256,
+                "4265617574792069732074727574682c20747275746820626561757479",
+                "436f756e742d323536",
+                "9f659482ebc52f8303f9eac75656d807ec38ce2e50c72e3078cd13d86b30e3f890690a873277620f8a6a42d836")
             check_export(s, r, "", 32, "c8c917e137a616d3d4e4c9fcd9c50202f366cb0d37862376bc79f9b72e8a8db9")
             check_export(s, r, "00", 32, "33a5d4df232777008a06d0684f23bb891cfaef702f653c8601b6ad4d08dddddf")
-            check_export(s, r, "54657374436f6e74657874", 32, "bed80f2e54f1285895c4a3f3b3625e6206f78f1ed329a0cfb5864f7c139b3c6a")
+            check_export(s,
+                r,
+                "54657374436f6e74657874",
+                32,
+                "bed80f2e54f1285895c4a3f3b3625e6206f78f1ed329a0cfb5864f7c139b3c6a")

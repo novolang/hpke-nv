@@ -36,7 +36,7 @@ fn some_of(s: Str) -> ?Bytes
 // The key pairs RFC 9180 derives from the three `ikm` values.
 fn check_keys(suite: HpkeSuite, ikm: Str, sk: Str, pk: Str)
     match hpkekem.derive_key_pair(suite.kem, h(ikm))
-        Err(_) => test.fail("DeriveKeyPair refused the vector")
+        Err(_)   => test.fail("DeriveKeyPair refused the vector")
         Ok(pair) =>
             test.assert_eq_str(hex(pair.secret), sk)
             test.assert_eq_str(hex(pair.public), pk)
@@ -50,24 +50,24 @@ fn check_seal(s: HpkeSender, r: HpkeRecipient, seq: Int, pt: Str, aad: Str, ct: 
         Ok(s2) =>
             var send = s2
             match hpke.seal(var send, h(aad), h(pt))
-                Err(_) => test.fail("seal refused")
+                Err(_)  => test.fail("seal refused")
                 Ok(got) => test.assert_eq_str(hex(got), ct)
     match hpke.recipient_at(r, seq)
         Err(_) => test.fail("recipient_at refused")
         Ok(r2) =>
             var recv = r2
             match hpke.open(var recv, h(aad), h(ct))
-                Err(_) => test.fail("open refused")
+                Err(_)  => test.fail("open refused")
                 Ok(got) => test.assert_eq_str(hex(got), pt)
 
 // One export of the vector, from both ends.
 fn check_export(s: HpkeSender, r: HpkeRecipient, ctx: Str, len: Int, value: Str)
     test.case("export ${ctx} ${len}")
     match hpke.export_sender(s, h(ctx), len)
-        Err(_) => test.fail("export_sender refused")
+        Err(_)  => test.fail("export_sender refused")
         Ok(got) => test.assert_eq_str(hex(got), value)
     match hpke.export_recipient(r, h(ctx), len)
-        Err(_) => test.fail("export_recipient refused")
+        Err(_)  => test.fail("export_recipient refused")
         Ok(got) => test.assert_eq_str(hex(got), value)
 
 // The setup of one vector, up to the contexts, checked against the
@@ -75,7 +75,8 @@ fn check_export(s: HpkeSender, r: HpkeRecipient, ctx: Str, len: Int, value: Str)
 // sender authentication and `psk` is empty in a mode without a psk.
 fn check_setup(suite: HpkeSuite, info: Str, ikm_e: Str, sk_e: Str, pk_e: Str, ikm_r: Str, sk_r: Str,
                pk_r: Str, ikm_s: Str, sk_s: Str, pk_s: Str, psk: Str, psk_id: Str, enc: Str,
-               shared: Str, key: Str, base_nonce: Str, exporter_secret: Str) -> ?(HpkeSender, HpkeRecipient)
+               shared: Str, key: Str, base_nonce: Str,
+               exporter_secret: Str) -> ?(HpkeSender, HpkeRecipient)
     test.case("the three key pairs")
     check_keys(suite, ikm_e, sk_e, pk_e)
     check_keys(suite, ikm_r, sk_r, pk_r)
@@ -85,7 +86,7 @@ fn check_setup(suite: HpkeSuite, info: Str, ikm_e: Str, sk_e: Str, pk_e: Str, ik
     if ikm_s == ""
         match hpkekem.encap(suite.kem, h(pk_r), h(ikm_e))
             Err(_) => test.fail("Encap refused")
-            Ok(e) =>
+            Ok(e)  =>
                 test.assert_eq_str(hex(e.enc), enc)
                 test.assert_eq_str(hex(e.shared_secret), shared)
         match hpkekem.decap(suite.kem, h(enc), h(sk_r))
@@ -94,7 +95,7 @@ fn check_setup(suite: HpkeSuite, info: Str, ikm_e: Str, sk_e: Str, pk_e: Str, ik
     else
         match hpkekem.auth_encap(suite.kem, h(pk_r), h(sk_s), h(ikm_e))
             Err(_) => test.fail("AuthEncap refused")
-            Ok(e) =>
+            Ok(e)  =>
                 test.assert_eq_str(hex(e.enc), enc)
                 test.assert_eq_str(hex(e.shared_secret), shared)
         match hpkekem.auth_decap(suite.kem, h(enc), h(sk_r), h(pk_s))
@@ -103,14 +104,14 @@ fn check_setup(suite: HpkeSuite, info: Str, ikm_e: Str, sk_e: Str, pk_e: Str, ik
     test.case("the context: key, base_nonce, exporter_secret")
     match hpke.setup_sender(suite, h(pk_r), h(info), psk_of(psk, psk_id), some_of(sk_s), h(ikm_e))
         Err(_) => test.fail("setup_sender refused")
-        Ok(s) =>
+        Ok(s)  =>
             test.assert_eq_str(hex(s.enc), enc)
             test.assert_eq_str(hex(s.schedule.key), key)
             test.assert_eq_str(hex(s.schedule.base_nonce), base_nonce)
             test.assert_eq_str(hex(s.schedule.exporter_secret), exporter_secret)
             match hpke.setup_recipient(suite, h(enc), h(sk_r), h(info), psk_of(psk, psk_id), some_of(pk_s))
                 Err(_) => test.fail("setup_recipient refused")
-                Ok(r) =>
+                Ok(r)  =>
                     test.assert_eq_str(hex(r.schedule.key), key)
                     test.assert_eq_str(hex(r.schedule.base_nonce), base_nonce)
                     test.assert_eq_str(hex(r.schedule.exporter_secret), exporter_secret)
@@ -123,47 +124,131 @@ fn suite() -> HpkeSuite
 @test
 fn test_a7_base() [io]
     test.case("A.7 mode 0 (base)")
-    match check_setup(suite(), "4f6465206f6e2061204772656369616e2055726e", "55bc245ee4efda25d38f2d54d5bb6665291b99f8108a8c4b686c2b14893ea5d9", "095182b502f1f91f63ba584c7c3ec473d617b8b4c2cec3fad5af7fa6748165ed", "e5e8f9bfff6c2f29791fc351d2c25ce1299aa5eaca78a757c0b4fb4bcd830918", "683ae0da1d22181e74ed2e503ebf82840deb1d5e872cade20f4b458d99783e31", "33d196c830a12f9ac65d6e565a590d80f04ee9b19c83c87f2c170d972a812848", "194141ca6c3c3beb4792cd97ba0ea1faff09d98435012345766ee33aae2d7664", "", "", "", "", "", "e5e8f9bfff6c2f29791fc351d2c25ce1299aa5eaca78a757c0b4fb4bcd830918", "e81716ce8f73141d4f25ee9098efc968c91e5b8ce52ffff59d64039e82918b66", "", "", "79dc8e0509cf4a3364ca027e5a0138235281611ca910e435e8ed58167c72f79b")
-        None => test.fail("the setup did not produce contexts")
+    match check_setup(suite(),
+        "4f6465206f6e2061204772656369616e2055726e",
+        "55bc245ee4efda25d38f2d54d5bb6665291b99f8108a8c4b686c2b14893ea5d9",
+        "095182b502f1f91f63ba584c7c3ec473d617b8b4c2cec3fad5af7fa6748165ed",
+        "e5e8f9bfff6c2f29791fc351d2c25ce1299aa5eaca78a757c0b4fb4bcd830918",
+        "683ae0da1d22181e74ed2e503ebf82840deb1d5e872cade20f4b458d99783e31",
+        "33d196c830a12f9ac65d6e565a590d80f04ee9b19c83c87f2c170d972a812848",
+        "194141ca6c3c3beb4792cd97ba0ea1faff09d98435012345766ee33aae2d7664",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "e5e8f9bfff6c2f29791fc351d2c25ce1299aa5eaca78a757c0b4fb4bcd830918",
+        "e81716ce8f73141d4f25ee9098efc968c91e5b8ce52ffff59d64039e82918b66",
+        "",
+        "",
+        "79dc8e0509cf4a3364ca027e5a0138235281611ca910e435e8ed58167c72f79b")
+        None       => test.fail("the setup did not produce contexts")
         Some(pair) =>
             let s = pair.0
             let r = pair.1
             check_export(s, r, "", 32, "7a36221bd56d50fb51ee65edfd98d06a23c4dc87085aa5866cb7087244bd2a36")
             check_export(s, r, "00", 32, "d5535b87099c6c3ce80dc112a2671c6ec8e811a2f284f948cec6dd1708ee33f0")
-            check_export(s, r, "54657374436f6e74657874", 32, "ffaabc85a776136ca0c378e5d084c9140ab552b78f039d2e8775f26efff4c70e")
+            check_export(s,
+                r,
+                "54657374436f6e74657874",
+                32,
+                "ffaabc85a776136ca0c378e5d084c9140ab552b78f039d2e8775f26efff4c70e")
 
 @test
 fn test_a7_psk() [io]
     test.case("A.7 mode 1 (psk)")
-    match check_setup(suite(), "4f6465206f6e2061204772656369616e2055726e", "c51211a8799f6b8a0021fcba673d9c4067a98ebc6794232e5b06cb9febcbbdf5", "1d72396121a6a826549776ef1a9d2f3a2907fc6a38902fa4e401afdb0392e627", "d3805a97cbcd5f08babd21221d3e6b362a700572d14f9bbeb94ec078d051ae3d", "5e0516b1b29c0e13386529da16525210c796f7d647c37eac118023a6aa9eb89a", "98f304d4ecb312689690b113973c61ffe0aa7c13f2fbe365e48f3ed09e5a6a0c", "d53af36ea5f58f8868bb4a1333ed4cc47e7a63b0040eb54c77b9c8ec456da824", "", "", "", "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82", "456e6e796e20447572696e206172616e204d6f726961", "d3805a97cbcd5f08babd21221d3e6b362a700572d14f9bbeb94ec078d051ae3d", "024573db58c887decb4c57b6ed39f2c9a09c85600a8a0ecb11cac24c6aaec195", "", "", "04261818aeae99d6aba5101bd35ddf3271d909a756adcef0d41389d9ed9ab153")
-        None => test.fail("the setup did not produce contexts")
+    match check_setup(suite(),
+        "4f6465206f6e2061204772656369616e2055726e",
+        "c51211a8799f6b8a0021fcba673d9c4067a98ebc6794232e5b06cb9febcbbdf5",
+        "1d72396121a6a826549776ef1a9d2f3a2907fc6a38902fa4e401afdb0392e627",
+        "d3805a97cbcd5f08babd21221d3e6b362a700572d14f9bbeb94ec078d051ae3d",
+        "5e0516b1b29c0e13386529da16525210c796f7d647c37eac118023a6aa9eb89a",
+        "98f304d4ecb312689690b113973c61ffe0aa7c13f2fbe365e48f3ed09e5a6a0c",
+        "d53af36ea5f58f8868bb4a1333ed4cc47e7a63b0040eb54c77b9c8ec456da824",
+        "",
+        "",
+        "",
+        "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82",
+        "456e6e796e20447572696e206172616e204d6f726961",
+        "d3805a97cbcd5f08babd21221d3e6b362a700572d14f9bbeb94ec078d051ae3d",
+        "024573db58c887decb4c57b6ed39f2c9a09c85600a8a0ecb11cac24c6aaec195",
+        "",
+        "",
+        "04261818aeae99d6aba5101bd35ddf3271d909a756adcef0d41389d9ed9ab153")
+        None       => test.fail("the setup did not produce contexts")
         Some(pair) =>
             let s = pair.0
             let r = pair.1
             check_export(s, r, "", 32, "be6c76955334376aa23e936be013ba8bbae90ae74ed995c1c6157e6f08dd5316")
             check_export(s, r, "00", 32, "1721ed2aa852f84d44ad020c2e2be4e2e6375098bf48775a533505fd56a3f416")
-            check_export(s, r, "54657374436f6e74657874", 32, "7c9d79876a288507b81a5a52365a7d39cc0fa3f07e34172984f96fec07c44cba")
+            check_export(s,
+                r,
+                "54657374436f6e74657874",
+                32,
+                "7c9d79876a288507b81a5a52365a7d39cc0fa3f07e34172984f96fec07c44cba")
 
 @test
 fn test_a7_auth() [io]
     test.case("A.7 mode 2 (auth)")
-    match check_setup(suite(), "4f6465206f6e2061204772656369616e2055726e", "43b078912a54b591a7b09b16ce89a1955a9dd60b29fb611e044260046e8b061b", "83d3f217071bbf600ba6f081f6e4005d27b97c8001f55cb5ff6ea3bbea1d9295", "5ac1671a55c5c3875a8afe74664aa8bc68830be9ded0c5f633cd96400e8b5c05", "fc9407ae72ed614901ebf44257fb540f617284b5361cfecd620bafc4aba36f73", "ed88cda0e91ca5da64b6ad7fc34a10f096fa92f0b9ceff9d2c55124304ed8b4a", "ffd7ac24694cb17939d95feb7c4c6539bb31621deb9b96d715a64abdd9d14b10", "2ff4c37a17b2e54046a076bf5fea9c3d59250d54d0dc8572bc5f7c046307040c", "c85f136e06d72d28314f0e34b10aadc8d297e9d71d45a5662c2b7c3b9f9f9405", "89eb1feae431159a5250c5186f72a15962c8d0debd20a8389d8b6e4996e14306", "", "", "5ac1671a55c5c3875a8afe74664aa8bc68830be9ded0c5f633cd96400e8b5c05", "e204156fd17fd65b132d53a0558cd67b7c0d7095ee494b00f47d686eb78f8fb3", "", "", "276d87e5cb0655c7d3dad95e76e6fc02746739eb9d968955ccf8a6346c97509e")
-        None => test.fail("the setup did not produce contexts")
+    match check_setup(suite(),
+        "4f6465206f6e2061204772656369616e2055726e",
+        "43b078912a54b591a7b09b16ce89a1955a9dd60b29fb611e044260046e8b061b",
+        "83d3f217071bbf600ba6f081f6e4005d27b97c8001f55cb5ff6ea3bbea1d9295",
+        "5ac1671a55c5c3875a8afe74664aa8bc68830be9ded0c5f633cd96400e8b5c05",
+        "fc9407ae72ed614901ebf44257fb540f617284b5361cfecd620bafc4aba36f73",
+        "ed88cda0e91ca5da64b6ad7fc34a10f096fa92f0b9ceff9d2c55124304ed8b4a",
+        "ffd7ac24694cb17939d95feb7c4c6539bb31621deb9b96d715a64abdd9d14b10",
+        "2ff4c37a17b2e54046a076bf5fea9c3d59250d54d0dc8572bc5f7c046307040c",
+        "c85f136e06d72d28314f0e34b10aadc8d297e9d71d45a5662c2b7c3b9f9f9405",
+        "89eb1feae431159a5250c5186f72a15962c8d0debd20a8389d8b6e4996e14306",
+        "",
+        "",
+        "5ac1671a55c5c3875a8afe74664aa8bc68830be9ded0c5f633cd96400e8b5c05",
+        "e204156fd17fd65b132d53a0558cd67b7c0d7095ee494b00f47d686eb78f8fb3",
+        "",
+        "",
+        "276d87e5cb0655c7d3dad95e76e6fc02746739eb9d968955ccf8a6346c97509e")
+        None       => test.fail("the setup did not produce contexts")
         Some(pair) =>
             let s = pair.0
             let r = pair.1
             check_export(s, r, "", 32, "83c1bac00a45ed4cb6bd8a6007d2ce4ec501f55e485c5642bd01bf6b6d7d6f0a")
             check_export(s, r, "00", 32, "08a1d1ad2af3ef5bc40232a64f920650eb9b1034fac3892f729f7949621bf06e")
-            check_export(s, r, "54657374436f6e74657874", 32, "ff3b0e37a9954247fea53f251b799e2edd35aac7152c5795751a3da424feca73")
+            check_export(s,
+                r,
+                "54657374436f6e74657874",
+                32,
+                "ff3b0e37a9954247fea53f251b799e2edd35aac7152c5795751a3da424feca73")
 
 @test
 fn test_a7_auth_psk() [io]
     test.case("A.7 mode 3 (auth_psk)")
-    match check_setup(suite(), "4f6465206f6e2061204772656369616e2055726e", "94efae91e96811a3a49fd1b20eb0344d68ead6ac01922c2360779aa172487f40", "a2b43f5c67d0d560ee04de0122c765ea5165e328410844db97f74595761bbb81", "81cbf4bd7eee97dd0b600252a1c964ea186846252abb340be47087cc78f3d87c", "4dfde6fadfe5cb50fced4034e84e6d3a104aa4bf2971360032c1c0580e286663", "c4962a7f97d773a47bdf40db4b01dc6a56797c9e0deaab45f4ea3aa9b1d72904", "f47cd9d6993d2e2234eb122b425accfb486ee80f89607b087094e9f413253c2d", "26c12fef8d71d13bbbf08ce8157a283d5e67ecf0f345366b0e90341911110f1b", "6175b2830c5743dff5b7568a7e20edb1fe477fb0487ca21d6433365be90234d0", "29a5bf3867a6128bbdf8e070abe7fe70ca5e07b629eba5819af73810ee20112f", "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82", "456e6e796e20447572696e206172616e204d6f726961", "81cbf4bd7eee97dd0b600252a1c964ea186846252abb340be47087cc78f3d87c", "d69246bcd767e579b1eec80956d7e7dfbd2902dad920556f0de69bd54054a2d1", "", "", "695b1faa479c0e0518b6414c3b46e8ef5caea04c0a192246843765ae6a8a78e0")
-        None => test.fail("the setup did not produce contexts")
+    match check_setup(suite(),
+        "4f6465206f6e2061204772656369616e2055726e",
+        "94efae91e96811a3a49fd1b20eb0344d68ead6ac01922c2360779aa172487f40",
+        "a2b43f5c67d0d560ee04de0122c765ea5165e328410844db97f74595761bbb81",
+        "81cbf4bd7eee97dd0b600252a1c964ea186846252abb340be47087cc78f3d87c",
+        "4dfde6fadfe5cb50fced4034e84e6d3a104aa4bf2971360032c1c0580e286663",
+        "c4962a7f97d773a47bdf40db4b01dc6a56797c9e0deaab45f4ea3aa9b1d72904",
+        "f47cd9d6993d2e2234eb122b425accfb486ee80f89607b087094e9f413253c2d",
+        "26c12fef8d71d13bbbf08ce8157a283d5e67ecf0f345366b0e90341911110f1b",
+        "6175b2830c5743dff5b7568a7e20edb1fe477fb0487ca21d6433365be90234d0",
+        "29a5bf3867a6128bbdf8e070abe7fe70ca5e07b629eba5819af73810ee20112f",
+        "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82",
+        "456e6e796e20447572696e206172616e204d6f726961",
+        "81cbf4bd7eee97dd0b600252a1c964ea186846252abb340be47087cc78f3d87c",
+        "d69246bcd767e579b1eec80956d7e7dfbd2902dad920556f0de69bd54054a2d1",
+        "",
+        "",
+        "695b1faa479c0e0518b6414c3b46e8ef5caea04c0a192246843765ae6a8a78e0")
+        None       => test.fail("the setup did not produce contexts")
         Some(pair) =>
             let s = pair.0
             let r = pair.1
             check_export(s, r, "", 32, "dafd8beb94c5802535c22ff4c1af8946c98df2c417e187c6ccafe45335810b58")
             check_export(s, r, "00", 32, "7346bb0b56caf457bcc1aa63c1b97d9834644bdacac8f72dbbe3463e4e46b0dd")
-            check_export(s, r, "54657374436f6e74657874", 32, "84f3466bd5a03bde6444324e63d7560e7ac790da4e5bbab01e7c4d575728c34a")
+            check_export(s,
+                r,
+                "54657374436f6e74657874",
+                32,
+                "84f3466bd5a03bde6444324e63d7560e7ac790da4e5bbab01e7c4d575728c34a")

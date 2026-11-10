@@ -137,7 +137,8 @@ fn psk_inputs(psk: ?HpkePsk) -> Result<HpkePsk, HpkeError>
 
 // `KeySchedule(mode, shared_secret, info, psk, psk_id)` of RFC 9180
 // section 5.1.
-fn key_schedule(suite: HpkeSuite, mode: HpkeMode, shared_secret: Bytes, info: Bytes, p: HpkePsk) -> HpkeSchedule
+fn key_schedule(suite: HpkeSuite, mode: HpkeMode, shared_secret: Bytes, info: Bytes,
+                p: HpkePsk) -> HpkeSchedule
     let sid = hpkesuite.suite_id(suite)
     let h = hpkesuite.hkdf_hash(suite.kdf)
     let psk_id_hash = hpkekdf.labeled_extract(h, sid, empty(), "psk_id_hash", p.id)
@@ -148,19 +149,20 @@ fn key_schedule(suite: HpkeSuite, mode: HpkeMode, shared_secret: Bytes, info: By
         suite: suite,
         key: hpkekdf.labeled_expand(h, sid, secret, "key", context, hpkesuite.key_len(suite.aead)),
         base_nonce: hpkekdf.labeled_expand(h, sid, secret, "base_nonce", context, hpkesuite.nonce_len(suite.aead)),
-        exporter_secret: hpkekdf.labeled_expand(h, sid, secret, "exp", context, hpkesuite.hash_len(suite.kdf))
-    }
+        exporter_secret: hpkekdf.labeled_expand(h, sid, secret, "exp", context, hpkesuite.hash_len(suite.kdf)) }
 
 // The encapsulation for a sender: `Encap`, or `AuthEncap` when it
 // holds a private key.
-fn encapsulate(kem: HpkeKem, pk_r: Bytes, sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeEncapsulation, HpkeError>
+fn encapsulate(kem: HpkeKem, pk_r: Bytes, sender_key: ?Bytes,
+               ikm_e: Bytes) -> Result<HpkeEncapsulation, HpkeError>
     match sender_key
         None    => hpkekem.encap(kem, pk_r, ikm_e)
         Some(k) => hpkekem.auth_encap(kem, pk_r, k, ikm_e)
 
 // The shared secret for a recipient: `Decap`, or `AuthDecap` when it
 // knows the sender's public key.
-fn decapsulate(kem: HpkeKem, enc: Bytes, sk_r: Bytes, sender_public: ?Bytes) -> Result<Bytes, HpkeError>
+fn decapsulate(kem: HpkeKem, enc: Bytes, sk_r: Bytes,
+               sender_public: ?Bytes) -> Result<Bytes, HpkeError>
     match sender_public
         None    => hpkekem.decap(kem, enc, sk_r)
         Some(k) => hpkekem.auth_decap(kem, enc, sk_r, k)
@@ -193,8 +195,8 @@ fn decapsulate(kem: HpkeKem, enc: Bytes, sk_r: Bytes, sender_public: ?Bytes) -> 
 //                 Ok(s)  => println("${bytes.len(s.enc)}")   // 32
 //                 Err(_) => println("refused")
 // ```
-pub fn setup_sender(suite: HpkeSuite, pk_r: Bytes, info: Bytes, psk: ?HpkePsk,
-                    sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeSender, HpkeError> []
+pub fn setup_sender(suite: HpkeSuite, pk_r: Bytes, info: Bytes, psk: ?HpkePsk, sender_key: ?Bytes,
+                    ikm_e: Bytes) -> Result<HpkeSender, HpkeError> []
     let p = psk_inputs(psk)!
     let e = encapsulate(suite.kem, pk_r, sender_key, ikm_e)!
     let sched = key_schedule(suite, mode_of(psk, sender_key), e.shared_secret, info, p)
@@ -364,12 +366,14 @@ fn export_secret(sched: HpkeSchedule, exporter_context: Bytes, len: Int) -> Resu
 //                         Ok(v)  => println("${bytes.len(v)}")   // 16
 //                         Err(_) => println("refused")
 // ```
-pub fn export_sender(s: HpkeSender, exporter_context: Bytes, len: Int) -> Result<Bytes, HpkeError> []
+pub fn export_sender(s: HpkeSender, exporter_context: Bytes,
+                     len: Int) -> Result<Bytes, HpkeError> []
     export_secret(s.schedule, exporter_context, len)
 
 // A recipient context's export; the same bytes as the sender's under the
 // same `exporter_context` and `len`.
-pub fn export_recipient(r: HpkeRecipient, exporter_context: Bytes, len: Int) -> Result<Bytes, HpkeError> []
+pub fn export_recipient(r: HpkeRecipient, exporter_context: Bytes,
+                        len: Int) -> Result<Bytes, HpkeError> []
     export_secret(r.schedule, exporter_context, len)
 
 // `SealBase`, `SealPSK`, `SealAuth` and `SealAuthPSK`: encrypt one
@@ -378,30 +382,33 @@ pub fn export_recipient(r: HpkeRecipient, exporter_context: Bytes, len: Int) -> 
 // A context is made, one message is sealed at sequence number 0 and the
 // context is dropped.  The answer holds the encapsulated key and the
 // ciphertext, which travel together.
-pub fn seal_to(suite: HpkeSuite, pk_r: Bytes, info: Bytes, aad: Bytes, plaintext: Bytes, psk: ?HpkePsk,
-               sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeSealed, HpkeError> []
+pub fn seal_to(suite: HpkeSuite, pk_r: Bytes, info: Bytes, aad: Bytes, plaintext: Bytes,
+               psk: ?HpkePsk, sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeSealed, HpkeError> []
     var ctx = setup_sender(suite, pk_r, info, psk, sender_key, ikm_e)!
     let ct = seal(var ctx, aad, plaintext)!
     Ok(HpkeSealed { enc: ctx.enc, ciphertext: ct })
 
 // `OpenBase`, `OpenPSK`, `OpenAuth` and `OpenAuthPSK`: decrypt the one
 // message `seal_to` produced.
-pub fn open_from(suite: HpkeSuite, enc: Bytes, sk_r: Bytes, info: Bytes, aad: Bytes, ciphertext: Bytes,
-                 psk: ?HpkePsk, sender_public: ?Bytes) -> Result<Bytes, HpkeError> []
+pub fn open_from(suite: HpkeSuite, enc: Bytes, sk_r: Bytes, info: Bytes, aad: Bytes,
+                 ciphertext: Bytes, psk: ?HpkePsk,
+                 sender_public: ?Bytes) -> Result<Bytes, HpkeError> []
     var ctx = setup_recipient(suite, enc, sk_r, info, psk, sender_public)!
     open(var ctx, aad, ciphertext)
 
 // `SendExport<MODE>`: an encapsulated key and a secret exported from the
 // context it creates, in one call.
 pub fn send_export(suite: HpkeSuite, pk_r: Bytes, info: Bytes, exporter_context: Bytes, len: Int,
-                   psk: ?HpkePsk, sender_key: ?Bytes, ikm_e: Bytes) -> Result<HpkeExported, HpkeError> []
+                   psk: ?HpkePsk, sender_key: ?Bytes,
+                   ikm_e: Bytes) -> Result<HpkeExported, HpkeError> []
     let ctx = setup_sender(suite, pk_r, info, psk, sender_key, ikm_e)!
     let v = export_sender(ctx, exporter_context, len)!
     Ok(HpkeExported { enc: ctx.enc, value: v })
 
 // `ReceiveExport<MODE>`: the secret `send_export` produced, from its
 // encapsulated key.
-pub fn receive_export(suite: HpkeSuite, enc: Bytes, sk_r: Bytes, info: Bytes, exporter_context: Bytes,
-                      len: Int, psk: ?HpkePsk, sender_public: ?Bytes) -> Result<Bytes, HpkeError> []
+pub fn receive_export(suite: HpkeSuite, enc: Bytes, sk_r: Bytes, info: Bytes,
+                      exporter_context: Bytes, len: Int, psk: ?HpkePsk,
+                      sender_public: ?Bytes) -> Result<Bytes, HpkeError> []
     let ctx = setup_recipient(suite, enc, sk_r, info, psk, sender_public)!
     export_recipient(ctx, exporter_context, len)

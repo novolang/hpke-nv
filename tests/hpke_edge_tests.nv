@@ -155,7 +155,8 @@ fn test_a_private_key_that_is_not_one_is_refused() [io]
     test.case("a P-256 key of zero, and one of all ones, which is past the order")
     test.assert_eq_str(said(hpkekem.public_of(HpkeDhkemP256, bytes.zeros(32))),
                        "hpke: the private key is not a valid key for this KEM")
-    test.assert_eq_str(said(hpkekem.public_of(HpkeDhkemP256, bytes.from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") ?? bytes.zeros(0))),
+    test.assert_eq_str(said(hpkekem.public_of(HpkeDhkemP256,
+        bytes.from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") ?? bytes.zeros(0))),
                        "hpke: the private key is not a valid key for this KEM")
     test.case("a sender key in the authenticated encapsulation")
     let r = pair(HpkeDhkemX25519, 1)
@@ -274,7 +275,8 @@ fn test_a_message_that_does_not_authenticate_is_refused_and_moves_nothing() [io]
         test.case("a different aad")
         test.assert_eq_str(said(hpke.open(var recv, bytes.from_str("b"), ct)), "hpke: the message did not open")
         test.case("fewer bytes than a tag")
-        test.assert_eq_str(said(hpke.open(var recv, bytes.from_str("a"), bytes.zeros(15))), "hpke: the message did not open")
+        test.assert_eq_str(said(hpke.open(var recv, bytes.from_str("a"), bytes.zeros(15))),
+            "hpke: the message did not open")
         test.case("none of these moved the context: the real message still opens at sequence 0")
         test.assert_eq(hpke.recipient_seq(recv), 0)
         let back = hpke.open(var recv, bytes.from_str("a"), ct)!
@@ -288,9 +290,17 @@ fn test_a_recipient_built_from_other_inputs_cannot_open() [io]
     let r = pair(HpkeDhkemX25519, 1)
     let sender = pair(HpkeDhkemX25519, 2)
     let info = bytes.from_str("info")
-    let ct = hpke.seal_to(s, r.public, info, bytes.zeros(0), bytes.from_str("m"), Some(psk()), Some(sender.secret), ikm(3))!
+    let ct = hpke.seal_to(s,
+        r.public,
+        info,
+        bytes.zeros(0),
+        bytes.from_str("m"),
+        Some(psk()),
+        Some(sender.secret),
+        ikm(3))!
     test.case("all four inputs agree")
-    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, Some(psk()), Some(sender.public))), "ok")
+    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, Some(psk()), Some(sender.public))),
+        "ok")
     test.case("the psk left out")
     test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, None, Some(sender.public))),
                        "hpke: the message did not open")
@@ -302,7 +312,14 @@ fn test_a_recipient_built_from_other_inputs_cannot_open() [io]
     test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, info, bytes.zeros(0), ct.ciphertext, Some(psk()), Some(other.public))),
                        "hpke: the message did not open")
     test.case("another info")
-    test.assert_eq_str(said(hpke.open_from(s, ct.enc, r.secret, bytes.from_str("other"), bytes.zeros(0), ct.ciphertext, Some(psk()), Some(sender.public))),
+    test.assert_eq_str(said(hpke.open_from(s,
+        ct.enc,
+        r.secret,
+        bytes.from_str("other"),
+        bytes.zeros(0),
+        ct.ciphertext,
+        Some(psk()),
+        Some(sender.public))),
                        "hpke: the message did not open")
     test.case("another psk of the same length")
     let swapped = HpkePsk { psk: ikm(91), id: bytes.from_str("key 1") }
@@ -366,8 +383,10 @@ fn test_an_export_only_context_exports_and_does_not_encrypt() [io]
     test.assert_eq(bytes.len(send.schedule.key), 0)
     test.assert_eq(bytes.len(send.schedule.base_nonce), 0)
     test.case("seal and open are refused")
-    test.assert_eq_str(said(hpke.seal(var send, bytes.zeros(0), bytes.from_str("x"))), "hpke: this context is export-only")
-    test.assert_eq_str(said(hpke.open(var recv, bytes.zeros(0), bytes.zeros(32))), "hpke: this context is export-only")
+    test.assert_eq_str(said(hpke.seal(var send, bytes.zeros(0), bytes.from_str("x"))),
+        "hpke: this context is export-only")
+    test.assert_eq_str(said(hpke.open(var recv, bytes.zeros(0), bytes.zeros(32))),
+        "hpke: this context is export-only")
     test.case("the AEAD functions refuse the export-only identifier as well")
     test.assert_eq_str(said(hpkeaead.seal(HpkeExportOnly, bytes.zeros(0), bytes.zeros(0), bytes.zeros(0), bytes.zeros(0))),
                        "hpke: this context is export-only")
@@ -409,13 +428,41 @@ fn test_the_single_shot_interface_round_trips_over_both_curves() [io]
         let r = pair(kem, tag)
         let sender = pair(kem, tag + 100)
         test.case("seal_to and open_from, base mode")
-        let sealed = hpke.seal_to(s, r.public, bytes.from_str("i"), bytes.from_str("a"), bytes.from_str("hello"), None, None, ikm(tag))!
+        let sealed = hpke.seal_to(s,
+            r.public,
+            bytes.from_str("i"),
+            bytes.from_str("a"),
+            bytes.from_str("hello"),
+            None,
+            None,
+            ikm(tag))!
         test.assert_eq(bytes.len(sealed.enc), hpkesuite.enc_len(kem))
-        let back = hpke.open_from(s, sealed.enc, r.secret, bytes.from_str("i"), bytes.from_str("a"), sealed.ciphertext, None, None)!
+        let back = hpke.open_from(s,
+            sealed.enc,
+            r.secret,
+            bytes.from_str("i"),
+            bytes.from_str("a"),
+            sealed.ciphertext,
+            None,
+            None)!
         test.assert_eq_str(bytes.to_hex(back), bytes.to_hex(bytes.from_str("hello")))
         test.case("send_export and receive_export, auth mode")
-        let sent = hpke.send_export(s, r.public, bytes.from_str("i"), bytes.from_str("x"), 24, None, Some(sender.secret), ikm(tag + 1))!
-        let got = hpke.receive_export(s, sent.enc, r.secret, bytes.from_str("i"), bytes.from_str("x"), 24, None, Some(sender.public))!
+        let sent = hpke.send_export(s,
+            r.public,
+            bytes.from_str("i"),
+            bytes.from_str("x"),
+            24,
+            None,
+            Some(sender.secret),
+            ikm(tag + 1))!
+        let got = hpke.receive_export(s,
+            sent.enc,
+            r.secret,
+            bytes.from_str("i"),
+            bytes.from_str("x"),
+            24,
+            None,
+            Some(sender.public))!
         test.assert_eq_str(bytes.to_hex(sent.value), bytes.to_hex(got))
         test.case("send_export and receive_export refuse a length of zero")
         test.assert_eq_str(said(hpke.send_export(s, r.public, bytes.zeros(0), bytes.zeros(0), 0, None, None, ikm(tag + 2))),

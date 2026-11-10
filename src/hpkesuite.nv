@@ -159,10 +159,10 @@ pub fn aead_id(a: HpkeAead) -> Int []
 // The mode byte of RFC 9180 table 1.
 pub fn mode_id(m: HpkeMode) -> Int []
     match m
-        HpkeModeBase    => 0x00
-        HpkeModePsk     => 0x01
-        HpkeModeAuth    => 0x02
-        HpkeModeAuthPsk => 0x03
+        HpkeModeBase    => 0
+        HpkeModePsk     => 1
+        HpkeModeAuth    => 2
+        HpkeModeAuthPsk => 3
 
 // `Nsecret`: the length of the shared secret a KEM produces.  32 for
 // both KEMs here.

@@ -6,7 +6,8 @@
 #
 # Appendix A.6 (DHKEM(P-521, HKDF-SHA512), HKDF-SHA512, AES-256-GCM) is not
 # generated: the registry has no P-521 arithmetic.  The output is committed;
-# this script is how it was made and how it is checked again.
+# this script is how it was made and how it is checked again.  The output is
+# passed through `novo fmt` (one file per call) before it is committed.
 import os
 import re
 import sys

@@ -246,7 +246,8 @@ pub fn decap(kem: HpkeKem, enc: Bytes, sk_r: Bytes) -> Result<Bytes, HpkeError> 
 // `sk_s` mixed in, so the recipient learns who sent it.
 //
 // Refuses what `encap` refuses and `HpkeBadSecretKey` for `sk_s`.
-pub fn auth_encap(kem: HpkeKem, pk_r: Bytes, sk_s: Bytes, ikm_e: Bytes) -> Result<HpkeEncapsulation, HpkeError> []
+pub fn auth_encap(kem: HpkeKem, pk_r: Bytes, sk_s: Bytes,
+                  ikm_e: Bytes) -> Result<HpkeEncapsulation, HpkeError> []
     let eph = derive_key_pair(kem, ikm_e)!
     let pk_s = public_of(kem, sk_s)!
     let first = dh(kem, eph.secret, pk_r)!

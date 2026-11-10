@@ -21,7 +21,8 @@ fn version() -> Bytes
 //
 // An empty `salt` is the default salt of RFC 5869, which is how every
 // call in RFC 9180 except the `secret` of the key schedule spells it.
-pub fn labeled_extract(h: HkdfHash, suite_id: Bytes, salt: Bytes, label: Str, ikm: Bytes) -> Bytes []
+pub fn labeled_extract(h: HkdfHash, suite_id: Bytes, salt: Bytes, label: Str,
+                       ikm: Bytes) -> Bytes []
     let labeled = bytes.concat([version(), suite_id, bytes.from_str(label), ikm])
     var prk = bytes.zeros(hkdf.hash_len(h))
     // The buffer is one hash length, the only size `extract` accepts,
@@ -38,7 +39,8 @@ pub fn labeled_extract(h: HkdfHash, suite_id: Bytes, salt: Bytes, label: Str, ik
 // length meets that by construction; the one caller-supplied length,
 // the exporter's, is checked by `hpke.export_sender` and
 // `hpke.export_recipient` before it gets here.
-pub fn labeled_expand(h: HkdfHash, suite_id: Bytes, prk: Bytes, label: Str, info: Bytes, len: Int) -> Bytes []
+pub fn labeled_expand(h: HkdfHash, suite_id: Bytes, prk: Bytes, label: Str, info: Bytes,
+                      len: Int) -> Bytes []
     let labeled = bytes.concat([bytes.u16_be(len), version(), suite_id, bytes.from_str(label), info])
     var out = bytes.zeros(len)
     // `out` is `len` bytes and the callers bound `len` as above, so the

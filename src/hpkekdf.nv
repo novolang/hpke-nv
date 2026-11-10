@@ -9,7 +9,6 @@
 
 use std.bytes
 use hkdf
-use hpkesuite
 
 // The version prefix every labeled input starts with.
 fn version() -> Bytes

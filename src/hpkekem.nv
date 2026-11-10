@@ -21,7 +21,6 @@
 // that the caller's half.
 
 use std.bytes
-use std.list
 use x25519
 use p256
 use hkdf
